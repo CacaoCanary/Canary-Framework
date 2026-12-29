@@ -40,6 +40,7 @@ LAYERS = {
     "web.asgi.app.http": 9,
     "web.asgi.app.routes": 10,
     "web.asgi.app.websocket": 10,
+    "web.asgi.app.observability": 10,
     "web.asgi.app.binding": 11,
     "web.asgi.app.middleware": 11,
     "web.asgi.app.router": 12,
