@@ -7,7 +7,7 @@ import pytest
 from canary_framework import DeclarationError, dep
 from canary_framework.test import running
 from canary_framework.web.asgi.app import App, Router, get, post
-from canary_framework.web.asgi.app.router import Table, collect, parse
+from canary_framework.web.asgi.app.router import Table, parse
 from canary_framework.web.asgi.app.routes import ROUTES, Route, marked
 
 pytestmark = pytest.mark.unit
@@ -89,7 +89,7 @@ async def test_a_router_depended_on_twice_appears_under_both_prefixes() -> None:
     class Inherits(Shared): ...
 
     async with running(Root) as root:
-        assert [path for path, _, _ in collect(root)] == [
+        assert [endpoint.path for endpoint in root.endpoints] == [
             "/left/shared/ping",
             "/right/shared/ping",
         ]

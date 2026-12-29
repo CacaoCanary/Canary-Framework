@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from time import perf_counter
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.invoke import invoke
@@ -107,16 +108,24 @@ async def _leave(scope: Scope, cls: type, run: _Pass, *, failed: bool = False) -
     track.leaving = asyncio.get_running_loop().create_future()
     try:
         track.state = State.LEAVING
+        unit, track.unit = track.unit, None
         try:
-            unit, track.unit = track.unit, None
             if unit is not None:
+                started = perf_counter()
+                result = "ok"
                 for hook in hooks_of(unit, phase.leave):
                     try:
                         await invoke(hook)
                     except Exception as exc:
                         exc.add_note(f"raised by {type(unit).__name__}.{_name_of(hook)}")
                         run.errors.append(exc)
+                        result = "failed"
+                track.leave_result = result
         finally:
+            if unit is not None:
+                track.leave_seconds = perf_counter() - started
+                if track.leave_result is None:
+                    track.leave_result = "cancelled"
             for left in run.left:
                 scope.track(cls, left).reset()
         # 从这里起它不再使用自己的依赖

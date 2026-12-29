@@ -15,6 +15,7 @@ import ast
 import pathlib
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -36,13 +37,20 @@ LAYERS = {
     "web.asgi.protocol": 7,
     "web.asgi": 8,
     "web.asgi.server": 9,
+    "web.asgi.app.sync": 9,
+    "web.asgi.app.injection": 9,
+    "web.asgi.app.forms": 9,
     "web.asgi.app.http": 9,
     "web.asgi.app.routes": 10,
+    "web.asgi.app.params": 10,
     "web.asgi.app.websocket": 10,
+    "web.asgi.app.observability": 10,
     "web.asgi.app.binding": 11,
+    "web.asgi.app.middleware": 11,
     "web.asgi.app.router": 12,
     "web.asgi.app.app": 13,
-    "web.asgi.app": 14,
+    "web.asgi.app.openapi": 14,
+    "web.asgi.app": 15,
 }
 
 #: 扩展包。带点的是子包：它可以依赖自己的各级父包，除此之外扩展包之间互不依赖。
@@ -145,6 +153,15 @@ def test_extensions_use_only_public_exports_and_build_only_on_their_parents() ->
                 if target not in allowed and _extension(target) != mine:
                     offenders.append(f"{module} -> {target}")
     assert offenders == []
+
+
+def test_default_install_and_core_extra_have_no_runtime_dependencies() -> None:
+    """默认安装与显式 core 都保持零依赖，应用内的功能不单列安装项。"""
+    with (ROOT.parents[1] / "pyproject.toml").open("rb") as file:
+        project = tomllib.load(file)["project"]
+    extras = project["optional-dependencies"]
+    assert set(extras) == {"core", "config", "app", "server", "web", "all", "docs", "test", "dev"}
+    assert project["dependencies"] == extras["core"] == []
 
 
 def test_importing_the_package_loads_nothing_but_the_core() -> None:

@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any
+from typing import Any, Never
 
-from canary_framework.core import Canary, LifecycleError, init, scope_of, start
+from canary_framework.core import Canary, DeclarationError, LifecycleError, init, scope_of, start
 from canary_framework.web.asgi import Application
 from canary_framework.web.asgi.app.binding import Endpoint, invoke, respond
-from canary_framework.web.asgi.app.http import HTTPError, Request, Response
-from canary_framework.web.asgi.app.router import Table, collect
+from canary_framework.web.asgi.app.http import ClientDisconnect, HTTPError, Request, Response
+from canary_framework.web.asgi.app.middleware import Chain, answer, connect, layers_of
+from canary_framework.web.asgi.app.router import Table, mounts
 from canary_framework.web.asgi.app.routes import ERRORS, WEBSOCKET, marked
 from canary_framework.web.asgi.app.websocket import WebSocket, WebSocketClosedError
 
@@ -69,6 +70,8 @@ class App(Canary):
 
     #: 被服务器单元服务时应答的路径前缀。请求按最长前缀分发，应用看到的仍是完整路径。
     path: str = "/"
+    #: HTTP 请求体的字节上限。None 时仅表单解析有默认上限。
+    max_body_size: int | None = None
     #: 处理请求的 ASGI 应用，``@init`` 之后可用。可以在子类的 ``@init`` 里包上中间件。
     app: Application
     #: 全部接口，只读，``@init`` 之后可用。自己的在前，然后是依赖的路由单元的，按声明顺序。
@@ -128,27 +131,41 @@ class App(Canary):
     @init
     def _assemble(self) -> None:
         # HTTP 与 WebSocket 各一张表：同一路径可以两者都有，互不影响。
+        if self.max_body_size is not None and (
+            type(self.max_body_size) is not int or self.max_body_size < 0
+        ):
+            raise DeclarationError("App.max_body_size must be a non-negative integer or None")
         http, sockets = Table(), Table()
         endpoints = []
-        for path, route, call in collect(self):
+        outer = layers_of(self)
+        for path, route, call, chain in mounts(self, "", outer):
             table = sockets if route.method == WEBSOCKET else http
-            endpoints.append(table.add(path, route, call))
+            endpoints.append(table.add(path, route, call, chain))
         handlers: _Handlers = {}
         for call, types in marked(self, ERRORS):
             handlers.update(dict.fromkeys(types, call))
         self.endpoints = tuple(endpoints)
-        self.app = _Web(http, sockets, handlers)
+        self.app = _Web(http, sockets, handlers, outer, self.max_body_size)
 
 
 class _Web:
     """ASGI 应用本身：查表、调用接口、把异常变成响应。"""
 
-    __slots__ = ("_handlers", "_sockets", "_table")
+    __slots__ = ("_handlers", "_max_body_size", "_outer", "_sockets", "_table")
 
-    def __init__(self, table: Table, sockets: Table, handlers: _Handlers) -> None:
+    def __init__(
+        self,
+        table: Table,
+        sockets: Table,
+        handlers: _Handlers,
+        outer: Chain,
+        max_body_size: int | None,
+    ) -> None:
         self._table = table
         self._sockets = sockets
         self._handlers = handlers
+        self._outer = outer
+        self._max_body_size = max_body_size
 
     async def __call__(
         self,
@@ -162,28 +179,62 @@ class _Web:
             return
         if kind != "http":
             return
-        request = Request(scope, receive)
+        request = Request(scope, receive, max_body_size=self._max_body_size)
         try:
-            response = await self._answer(request)
-        except Exception as exc:
-            response = await self._recover(request, exc)
-        await response.send(send)
+            await self._serve_http(request, send)
+        except ClientDisconnect:
+            # 对端已离开，不能再发送错误响应。
+            return
+        finally:
+            await request.aclose()
+
+    async def _serve_http(self, request: Request, send: _Send) -> None:
+        failure: Exception | None = None
+        sending = False
+        while True:
+            try:
+                # 接口和错误处理器各有自己的作用域。将异常交给处理器之前先让资源看到它。
+                async with request._lifetime("request"):
+                    async with request._lifetime("call"):
+                        if failure is None:
+                            response = await self._answer(request)
+                        else:
+                            response = await self._recover(request, failure)
+                    sending = True
+                    await request.respond(response, send)
+                return
+            except Exception as exc:
+                if sending or isinstance(exc, ClientDisconnect):
+                    raise
+                if failure is not None:
+                    # 错误处理器本身失败时不再递归调用处理器。
+                    await request.respond(_fallback(request, exc), send)
+                    return
+                failure = exc
 
     async def _answer(self, request: Request) -> Response:
         found = self._table.find(request.scope["path"])
         if found is None:
-            raise HTTPError(404)
+            return await answer(request, self._outer, _not_found)
         methods, values = found
         method = request.scope["method"]
         hit = methods.get(method)
         if hit is None and method == "HEAD":
             hit = methods.get("GET")
         if hit is None:
-            raise HTTPError(405, headers={"allow": ", ".join(sorted(methods))})
-        endpoint, names = hit
+
+            async def not_allowed(_: Request) -> Response:
+                allowed = set(methods)
+                if "GET" in allowed:
+                    allowed.add("HEAD")
+                raise HTTPError(405, headers={"allow": ", ".join(sorted(allowed))})
+
+            return await answer(request, self._outer, not_allowed)
+        endpoint, names, chain = hit
+        request.scope["canary.route"] = endpoint.path
         if names:
             request.path_params = dict(zip(names, values, strict=True))
-        return await endpoint(request)
+        return await answer(request, chain, endpoint)
 
     async def _connect(self, scope: _Message, receive: _Receive, send: _Send) -> None:
         """WebSocket：查表、调用接口；接口结束时连接若还开着，按结束的方式关闭它。
@@ -194,14 +245,10 @@ class _Web:
         """
         socket = WebSocket(scope, receive, send)
         try:
-            found = self._sockets.find(scope["path"])
-            if found is None:
-                raise HTTPError(404)
-            methods, values = found
-            endpoint, names = methods[WEBSOCKET]
-            if names:
-                socket.path_params = dict(zip(names, values, strict=True))
-            await endpoint.serve(socket)
+            async with socket._lifetime("request"):
+                async with socket._lifetime("call"):
+                    await self._serve_socket(socket)
+                await socket.close()
         except WebSocketClosedError:
             return
         except Exception as exc:
@@ -212,23 +259,37 @@ class _Web:
             else:
                 await socket.close(1008 if isinstance(exc, HTTPError) else 1011)
             return
-        await socket.close()
+
+    async def _serve_socket(self, socket: WebSocket) -> None:
+        found = self._sockets.find(socket.path)
+        if found is None:
+            await connect(socket, self._outer, _not_found)
+            return
+        methods, values = found
+        endpoint, names, chain = methods[WEBSOCKET]
+        socket.scope["canary.route"] = endpoint.path
+        if names:
+            socket.path_params = dict(zip(names, values, strict=True))
+        await connect(socket, chain, endpoint.serve)
 
     async def _recover(self, request: Request, exc: Exception) -> Response:
         """交给类型最贴近的处理器；没有处理器时，``HTTPError`` 按自身应答，其余应答 500。"""
         for klass in type(exc).__mro__:
             handler = self._handlers.get(klass)
-            if handler is None:
-                continue
-            try:
+            if handler is not None:
                 return respond(await invoke(handler, request, exc))
-            except Exception as failure:
-                exc = failure
-                break
-        if isinstance(exc, HTTPError):
-            return Response.json({"detail": exc.detail}, status=exc.status, headers=exc.headers)
-        _log.error("%s %s failed", request.method, request.path, exc_info=exc)
-        return Response.json({"detail": "Internal Server Error"}, status=500)
+        return _fallback(request, exc)
+
+
+def _fallback(request: Request, exc: Exception) -> Response:
+    if isinstance(exc, HTTPError):
+        return Response.json({"detail": exc.detail}, status=exc.status, headers=exc.headers)
+    _log.error("%s %s failed", request.method, request.path, exc_info=exc)
+    return Response.json({"detail": "Internal Server Error"}, status=500)
+
+
+async def _not_found(_: Request | WebSocket) -> Never:
+    raise HTTPError(404)
 
 
 def _refuse(exc: Exception) -> Response:

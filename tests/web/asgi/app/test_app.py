@@ -20,6 +20,7 @@ from canary_framework.test import running, unit
 from canary_framework.web.asgi import Application
 from canary_framework.web.asgi.app import (
     App,
+    ClientDisconnect,
     HTTPError,
     Request,
     Response,
@@ -187,7 +188,7 @@ async def test_a_path_nobody_answers_is_404(http: httpx.AsyncClient) -> None:
 async def test_a_method_nobody_answers_is_405_and_says_which_are(http: httpx.AsyncClient) -> None:
     response = await http.patch("/api/readers/7")
     assert response.status_code == 405
-    assert response.headers["allow"] == "DELETE, GET, PUT"
+    assert response.headers["allow"] == "DELETE, GET, HEAD, PUT"
 
 
 async def test_head_is_answered_by_get(http: httpx.AsyncClient) -> None:
@@ -292,7 +293,7 @@ async def test_a_return_annotation_that_cannot_be_serialised_falls_back(
     assert (await http.get("/api/misc/untyped")).json() == {"n": 1}
 
 
-async def test_a_body_cut_short_by_a_disconnect_is_what_arrived() -> None:
+async def test_a_disconnect_never_returns_a_truncated_body() -> None:
     messages = iter(
         [{"type": "http.request", "body": b"ab", "more_body": True}, {"type": "http.disconnect"}]
     )
@@ -301,8 +302,8 @@ async def test_a_body_cut_short_by_a_disconnect_is_what_arrived() -> None:
         return next(messages)
 
     request = Request({"type": "http"}, receive)
-    assert await request.body() == b"ab"
-    assert await request.body() == b"ab", "读过一次之后是缓存"
+    with pytest.raises(ClientDisconnect):
+        await request.body()
 
 
 # --- 异常 -------------------------------------------------------------------

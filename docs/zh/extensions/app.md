@@ -1,15 +1,16 @@
 # Web 应用
 
 `canary_framework.web.asgi.app` 是一个小的 Web 框架：路由是单元，应用也是单元，而且应用单元
-**自己就是一个 ASGI 应用**。它站在 ASGI 协议的应用一侧，只依赖 pydantic。
+**自己就是一个 ASGI 应用**。它站在 ASGI 协议的应用一侧，依赖 Pydantic 和 python-multipart。
 
 ```bash
 pip install "canary-framework[app]"        # 只要应用
 pip install "canary-framework[web]"        # 应用 + 本框架的服务器单元
 ```
 
-它不提供依赖注入系统——依赖走 `dep()`。它不生成 OpenAPI，但公开了[接口表](#endpoints)，照着它写一份
-只要几十行。
+连接池、客户端等长寿命单元用 `dep()` 声明。每个请求及 WebSocket 连接独有的资源用
+[`Inject`](injection.md) 获取。`[app]` 包含[文件上传](http.md)、[中间件与拦截器](middleware.md)、
+[OpenAPI](openapi.md) 和[可观测性](observability.md)。
 
 ## 谁来服务它
 
@@ -91,7 +92,7 @@ asyncio.run(main())
 
 ## 路由
 
-`Router` 是带前缀的单元，`get` / `post` / `put` / `patch` / `delete` 把它的方法标记为接口。
+`Router` 是带前缀的单元，`get` / `post` / `put` / `patch` / `delete` / `head` / `options` 把它的方法标记为接口。
 **聚合就是依赖**：`dep()` 一个路由单元，它就挂在自己之下，前缀逐层叠加。
 
 - 路径省略时即所在单元的前缀本身：上例的 `@get` 对应 `GET /api/readers`。
@@ -115,21 +116,31 @@ asyncio.run(main())
 
 ## 形参怎么绑定
 
-形参按以下顺序归类：
+默认按 `Request` / `WebSocket`、路径同名参数、名为 `body` 的请求体、其余为查询参数的次序推断。
+接口和注入提供者可以用 `Annotated` 显式选择来源，保留 Pydantic 的校验约束。
 
-| 形参 | 来源 |
-|---|---|
-| 注解是 `Request` | 请求对象 |
-| 名字出现在路径模板里 | 路径参数 |
-| 名字是 `body` | JSON 请求体；注解为 `bytes` 时是原始字节 |
-| 其余 | 查询参数 |
+```python
+from typing import Annotated
+from pydantic import Field
+from canary_framework.web.asgi.app import Body, Cookie, Header, Path, Query
 
-- 请求体**按名字**认：只有叫 `body` 的形参是请求体，所以一个接口最多一个。
-- 查询参数有默认值即可选；注解是 `list[...]` 之类时取全部同名值（`?tag=1&tag=2`）。
-- 没有注解的形参按 `str`；没有注解的 `body` 是任意 JSON。
-- 校验与转换交给 pydantic，任何它能校验的类型都可以用。请求体用的是它的 JSON 模式：直接
-  校验原始字节，所以 `strict=True` 的模型也接受 JSON 里的日期、UUID 这类字符串。
-- 请求头与 Cookie 不做注解魔法，写一个 `request: Request` 自己读。
+class Readers(Router):
+    @post("/{reader_id}", validate_response=True)
+    async def rename(
+        self,
+        number: Annotated[int, Path("reader_id")],
+        data: Annotated[NewReader, Body()],
+        x_team: Annotated[str, Header()],
+        page: Annotated[int, Query("p"), Field(gt=0)] = 1,
+        lang: Annotated[str, Cookie()] = "zh",
+    ) -> dict[str, str]:
+        return {"name": data.name, "team": x_team, "lang": lang}
+```
+
+- `Path`、`Query`、`Header`、`Cookie`、`Form`、`File` 接受外部名称，默认使用形参名。`Header()` 还会把下划线转为连字符。路径参数必填。
+- 查询、请求头、表单可用 `list[T]` 接收重复值。`File()` 配合 `UploadFile` 或 `list[UploadFile]`，文件由请求关闭。见 [HTTP](http.md)。
+- `Body()` 读取整个 JSON 请求体，`bytes` 读取原始字节。没有注解的 `body` 接受任意 JSON。一个接口连同所有提供者最多声明一个请求体，不能与表单混用。
+- WebSocket 握手支持路径、查询、请求头与 Cookie。
 
 校验失败应答 422，一次报告全部出错的形参：
 
@@ -154,7 +165,7 @@ asyncio.run(main())
 | `None` | 空响应，204（标记上另写了 `status` 时用它） |
 | 其余 | 按返回注解序列化成 JSON |
 
-返回注解只用来序列化，不重新校验返回值。
+默认按返回注解序列化。指定 `validate_response=True` 时会先校验，返回值不符合声明时默认应答 500。显式返回的 `Response` 仍原样发送。
 
 `Response` 用来自己决定状态码、响应头与内容类型：
 
@@ -194,7 +205,7 @@ class LibraryApi(App):
 ## 中间件
 
 `App` 的 `self.app` 就是一个 ASGI 应用。子类的 `@init` 在它建好之后运行，包一层即可，任何
-ASGI 中间件都能用。本包不自带中间件——跨域（CORS）这类需求用现成的 ASGI 中间件，例如
+ASGI 中间件都能用。使用单元拦截请求见[中间件与拦截器](middleware.md)。跨域（CORS）等需求可以使用
 Starlette 的 `CORSMiddleware`：
 
 ```python
@@ -224,7 +235,7 @@ class RoomApi(Router, prefix="/rooms"):
 ```
 
 - 路径和形参的写法与 HTTP 接口相同：路径参数、查询参数照常绑定和校验；注解为 `WebSocket`
-  的形参是连接本身。没有请求体，也不能有 `Request` 形参——请求头从 `socket.headers` 读。
+  的形参是连接本身。没有请求体，也不能有 `Request` 形参——请求头可用 `Header` 或 `socket.headers` 读取。
 - 必须是 `async def`，返回值被忽略。
 - 同一路径可以同时有 HTTP 接口和 WebSocket 接口，各走各的。
 
@@ -280,86 +291,14 @@ uvicorn 时，装上 `wsproto` 并用 `--ws wsproto`——uvicorn 默认的 webs
 | `method`、`path` | HTTP 方法（WebSocket 接口是 `"WEBSOCKET"`）与完整的路径模板（已带上逐层叠加的前缀） |
 | `status` | 成功时的状态码；方法返回 `None` 而这里是 200 时，实际应答 204 |
 | `call`、`name` | 绑定方法本身（可以取它的文档字符串），与它的限定名，如 `ReaderApi.show` |
-| `params` | 形参，每个 `Param` 有 `name`、`source`（`"path"` / `"query"` / `"body"` / `"request"` / `"websocket"`）、`annotation`、`default`、`required` |
+| `params` | 形参的 `name`、外部名称 `alias`、来源 `source`、`annotation`、`default` 和 `required`。注入参数通过 `inputs` 提供嵌套参数。 |
 | `returns` | 返回注解；没有写时是 `Any`，`-> None` 是 `type(None)` |
 
 顺序是应用单元自己的接口在前，然后是它依赖的路由单元的，按声明顺序。由 GET 应答的 HEAD
 不单列。
 
-本包不生成 OpenAPI，但这张表给出了生成它所需的一切，类型到 JSON Schema 的翻译交给 pydantic。
-下面这个函数生成一份 OpenAPI 3.1 文档：
-
-```python
-import inspect
-from typing import Any
-
-from pydantic import TypeAdapter
-
-from canary_framework.web.asgi.app import Endpoint, Response
-
-
-def openapi(endpoints: tuple[Endpoint, ...], title: str, version: str = "0.1.0") -> dict[str, Any]:
-    schemas: dict[str, Any] = {}
-
-    def schema(annotation: Any, mode: Any = "validation") -> dict[str, Any]:
-        found = TypeAdapter(annotation).json_schema(
-            ref_template="#/components/schemas/{model}", mode=mode
-        )
-        schemas.update(found.pop("$defs", {}))
-        return found
-
-    paths: dict[str, Any] = {}
-    for endpoint in endpoints:
-        if endpoint.method == "WEBSOCKET":
-            continue  # OpenAPI 不描述 WebSocket
-        operation: dict[str, Any] = {"operationId": endpoint.name}
-        if endpoint.call.__doc__:
-            operation["summary"] = inspect.cleandoc(endpoint.call.__doc__).splitlines()[0]
-        operation["parameters"] = [
-            {"name": p.name, "in": p.source, "required": p.required, "schema": schema(p.annotation)}
-            for p in endpoint.params
-            if p.source in ("path", "query")
-        ]
-        for p in endpoint.params:
-            if p.source == "body" and p.annotation is not bytes:
-                content = {"application/json": {"schema": schema(p.annotation)}}
-                operation["requestBody"] = {"required": p.required, "content": content}
-        if endpoint.returns is type(None):
-            status = 204 if endpoint.status == 200 else endpoint.status
-            operation["responses"] = {str(status): {"description": "No Content"}}
-        elif endpoint.returns in (Any, Response):
-            operation["responses"] = {str(endpoint.status): {"description": "OK"}}
-        else:
-            content = {"application/json": {"schema": schema(endpoint.returns, "serialization")}}
-            operation["responses"] = {
-                str(endpoint.status): {"description": "OK", "content": content}
-            }
-        paths.setdefault(endpoint.path, {})[endpoint.method.lower()] = operation
-    return {
-        "openapi": "3.1.0",
-        "info": {"title": title, "version": version},
-        "paths": paths,
-        "components": {"schemas": schemas},
-    }
-```
-
-应用单元自己的方法也可以是接口，所以把文档挂出来只要几行。子类的 `@init` 在表建好之后运行：
-
-```python
-class LibraryApi(App):
-    api = dep(Api)
-
-    @init
-    def describe(self) -> None:
-        self.document = openapi(self.endpoints, "Library")
-
-    @get("/openapi.json")
-    async def spec(self) -> dict[str, Any]:
-        return self.document
-```
-
-要 Swagger UI 之类的页面，把任意一个静态的文档页指向 `/openapi.json` 即可。两个不同模块里
-同名的模型会在 `components.schemas` 里互相覆盖，遇到时给其中一个改名。
+[`OpenAPI`](openapi.md) 使用这张表生成文档。若只需导出文档，可调用
+`canary_framework.web.asgi.app.openapi.openapi(app.endpoints, "Library")`。
 
 ## 启动时就报错的事
 
@@ -367,14 +306,12 @@ class LibraryApi(App):
 
 - 同一个方法与路径有两个接口；
 - 路径参数没有对应的形参；
-- 看起来是请求体的形参（pydantic 模型、dataclass、`dict`）不叫 `body`；
+- 看起来是请求体的形参（pydantic 模型、dataclass、`dict`）没有命名为 `body` 且未显式指定来源；
 - `*args` / `**kwargs`，或注解无法解析、无法校验；
 - 前缀不以 `/` 开头，或以 `/` 结尾；
 - WebSocket 接口不是 `async def`，或有 `body`、`Request` 形参；HTTP 接口有 `WebSocket` 形参。
 
-## 不做的事
-
-OpenAPI 的生成与文档页面（[接口表](#endpoints)够你自己写）、表单与文件上传、静态文件、后台任务。
+静态文件目录与后台调度仍由宿主应用管理。
 
 ## 测试
 

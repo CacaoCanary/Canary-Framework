@@ -1,0 +1,110 @@
+# OpenAPI 3.1
+
+普通 `App` 不会公开文档。让应用继承 `OpenAPI` 即可启用三条普通 GET 路由。它们和业务接口共用应用的中间件和访问控制。
+
+| 路径 | 用途 |
+| --- | --- |
+| `/openapi.json` | OpenAPI 3.1 契约，可用于生成客户端 |
+| `/docs` | Swagger UI |
+| `/redoc` | ReDoc |
+
+```python
+from pydantic import BaseModel
+
+from canary_framework import dep
+from canary_framework.web.asgi.app import OpenAPI, Router, operation, post
+
+
+class Reader(BaseModel):
+    name: str
+
+
+class Readers(Router, prefix="/readers"):
+    @post(status=201)
+    @operation(tags=["读者"], operation_id="createReader", responses={409: "读者已存在"})
+    async def create(self, body: Reader) -> Reader:
+        """登记读者。"""
+        return body
+
+
+class Library(OpenAPI):
+    title = "图书馆"
+    version = "1.0.0"
+    description = "借阅与读者管理"
+    readers = dep(Readers)
+
+
+app = Library()
+```
+
+将以上内容保存为 `main.py`，在已安装 uvicorn 的环境里运行 `uvicorn main:app`。也可以让 [Server](server.md) 依赖 `Library`。应用在 `@init` 组装接口表后生成并缓存文档。若业务接口占用了以上某条路由，初始化时会报告冲突。
+
+## 文档与实际报文
+
+- 接口方法文档字符串的首行是摘要，其余是说明。用 `@operation(summary=..., description=..., tags=[...], deprecated=True)` 覆盖。装饰器只添加元数据，不改变请求处理。
+- 路径、查询、请求头和 Cookie 使用外部参数名。注入参数展开成提供者需要的外部输入，相同位置和名称的参数只列一次。框架对象、WebSocket、文档自身和 `@operation(include_in_schema=False)` 的接口不进入文档。隐藏接口仍然可以被访问。
+- 请求体按形参生成 JSON、原始字节、表单或文件上传的说明。模型统一生成引用，区分输入校验和输出序列化。同名模型由 Pydantic 分配不同的引用名。
+- `-> None` 且状态码为 200 时写作 204。直接返回 `Response` 的接口可用 `responses` 指定具体媒体类型和内容。需要绑定请求参数时默认列出 422。
+- 同一接口挂载多次，自动生成的 `operationId` 会追加数字后缀。显式指定的 ID 必须唯一。同一形状的路径模板请统一参数名，例如读写两种方法都用 `/readers/{id}`。
+- 普通形参的默认值会出现在文档中。避免使用密钥作为函数默认值。
+
+## 错误响应与鉴权声明
+
+`responses` 的键为 HTTP 状态码、范围如 `"5XX"` 或 `"default"`。值可为说明文字、JSON 模型类型或完整的 OpenAPI Response 对象。显式声明优先于自动生成的响应。
+
+```python
+from canary_framework.web.asgi.app import get
+
+
+class Problem(BaseModel):
+    detail: str
+
+
+class Admin(OpenAPI):
+    security_schemes = {"bearer": {"type": "http", "scheme": "bearer"}}
+
+    @get("/report")
+    @operation(
+        security=[{"bearer": []}],
+        responses={401: Problem, 503: {"description": "暂时不可用"}},
+    )
+    async def report(self) -> str:
+        return "ready"
+```
+
+`security` 描述客户端应如何提供凭证。示例只演示文档声明，实际鉴权必须由应用执行。引用未声明的方案会使文档生成失败。
+
+## 自定义与离线使用
+
+覆盖 `build_document()` 可以修改准备发布的字典。
+
+```python
+class InternalLibrary(Library):
+    swagger_js = "/assets/swagger-ui-bundle.js"
+    swagger_css = "/assets/swagger-ui.css"
+    redoc_js = "/assets/redoc.standalone.js"
+
+    def build_document(self):
+        document = super().build_document()
+        document["servers"] = [{"url": "/internal"}]
+        return document
+```
+
+默认情况下浏览器从 jsDelivr 获取 Swagger UI 5 和 ReDoc 2 的前端资源，文档从同站点的 `./openapi.json` 读取。Swagger UI 的远程校验器已关闭。内网或离线部署可像上例一样自行托管这三个文件，静态资源由反向代理或其他应用提供。
+
+只需导出契约、已有自己的文档页面或需要自定义 URL 时，直接从普通应用的[接口表](app.md#endpoints)生成字典即可。这个过程只需要 `init()`。
+
+```python
+from canary_framework.web.asgi.app import App
+from canary_framework.web.asgi.app.openapi import openapi
+
+
+class Api(App):
+    readers = dep(Readers)
+
+
+async def export():
+    api = Api()
+    await api.init()
+    return openapi(api.endpoints, title="图书馆", version="1.0.0")
+```

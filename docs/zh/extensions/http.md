@@ -1,0 +1,89 @@
+# HTTP 请求与响应
+
+## 请求体与断开
+
+`await request.body()` 读取完整字节并缓存。需要逐块处理时，直接遍历 `request.stream()`。
+
+```python
+from canary_framework.web.asgi.app import App, Request, post
+
+
+class Uploads(App):
+    max_body_size = 32 * 1024 * 1024
+
+    @post("/count")
+    async def count(self, request: Request) -> int:
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+        return size
+```
+
+- `max_body_size` 按实际读取的字节累计，超限抛出 `HTTPError(413)`。设为 `None` 时普通请求体没有框架限制，表单仍有单独的默认上限。需要限制大请求时，在应用上显式设置。
+- `stream()` 只消费一次。先读 `body()` 就能从缓存重放；直接消费流或解析表单后再读原始字节会抛出 `RuntimeError`。
+- 请求体还没收完就断开会抛出 `ClientDisconnect`。应用结束这次调用，已读的半截数据不会作为正常请求体交给接口。
+
+## 表单与上传
+
+安装 `canary-framework[app]` 即可解析 URL 编码表单和 multipart 表单。
+
+```python
+from canary_framework.web.asgi.app import App, Request, UploadFile, post
+
+
+class ImportApi(App):
+    @post("/import")
+    async def inspect_files(self, request: Request) -> list[tuple[str, int]]:
+        form = await request.form(max_fields=20, max_files=4)
+        return [
+            (item.filename, item.size)
+            for item in form.getlist("files")
+            if isinstance(item, UploadFile)
+        ]
+```
+
+`form()` 缓存第一次解析的 `FormData`。用 `form[name]` 取最后一个值，用 `form.getlist(name)` 取全部同名值。值是 UTF-8 文本或 `UploadFile`。字段默认最多 1000 项，文件最多 100 个，体积默认 16 MiB。显式配置 `max_body_size` 后采用该字节限制，包含表单边界和头部。超限返回 413，格式有误返回 400，不支持的媒体类型返回 415。
+
+文件超过 1 MiB 时会转存临时文件。`filename` 和 `content_type` 来自客户端，不能直接拿文件名拼本地路径。`size` 是文件字节数。用 `await item.read(65536)` 分块读取，`await item.seek(0)` 回到开头。可提前 `await item.close()`，请求结束时应用也会关闭所有文件。需要稍后处理的内容应在此之前复制出去。
+
+## 请求头与 Cookie
+
+HTTP 和 WebSocket 都提供 `headers` 与 `cookies`。头名不区分大小写，`headers.getlist("link")` 保留重复项。`response.headers[name] = value` 替换同名头，`response.headers.add(name, value)` 追加一条。
+
+```python
+from canary_framework.web.asgi.app import Response
+
+response = Response.json({"ok": True})
+response.set_cookie("theme", "dark", max_age=3600, secure=True, httponly=True)
+response.delete_cookie("previous", path="/")
+```
+
+每次调用都会追加独立的 `Set-Cookie`。删除时使用与原 Cookie 相同的路径和域名。读取请求中的值用 `request.cookies.get("theme")`。
+
+## 文件与事件流
+
+用 `FileResponse` 从应用指定的路径分块下载文件。用 `EventStream` 把异步可迭代对象编码成服务端发送事件（SSE）。
+
+```python
+from collections.abc import AsyncIterator
+
+from canary_framework.web.asgi.app import App, EventStream, FileResponse, ServerSentEvent, get
+
+
+class Reports(App):
+    @get("/download")
+    async def download(self) -> FileResponse:
+        return FileResponse("data/latest.csv", filename="报告.csv")
+
+    @get("/progress")
+    async def progress(self) -> EventStream:
+        async def events() -> AsyncIterator[str | ServerSentEvent]:
+            yield "开始"
+            yield ServerSentEvent("已完成", event="progress", id="2", retry=3000)
+
+        return EventStream(events())
+```
+
+`FileResponse` 默认每次读取 64 KiB，文件不存在时返回 404。`HEAD` 只发送响应头，不消费文件或事件流。事件数据可包含多行，`retry` 单位为毫秒。
+
+应用会在流式发送结束、发送失败、任务被取消或收到客户端断开时关闭支持 `aclose()` 的迭代器。把订阅和游标的获取与清理写在生成器的 `try/finally` 中。响应头一旦发出就无法改写状态码，需要返回 HTTP 错误的检查应在创建响应前完成。

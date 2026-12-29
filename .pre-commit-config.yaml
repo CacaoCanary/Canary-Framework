@@ -33,8 +33,9 @@ repos:
       - id: mypy
         args: [--strict]
         files: ^src/
-        # 扩展包的第三方依赖：没有它们，mypy 看不到 FastAPI 与 pydantic 的类型。
+        # 让 mypy 能解析扩展包的第三方依赖。
         additional_dependencies:
           - pydantic>=2.7
+          - python-multipart>=0.0.20
           - uvicorn>=0.52
           - pydantic-settings>=2.15
