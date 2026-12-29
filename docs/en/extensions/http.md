@@ -1,0 +1,89 @@
+# HTTP requests and responses
+
+## Bodies and disconnects
+
+`await request.body()` reads and caches the complete body. Iterate over `request.stream()` to process chunks directly.
+
+```python
+from canary_framework.web.asgi.app import App, Request, post
+
+
+class Uploads(App):
+    max_body_size = 32 * 1024 * 1024
+
+    @post("/count")
+    async def count(self, request: Request) -> int:
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+        return size
+```
+
+- `max_body_size` counts bytes as they arrive and raises `HTTPError(413)` when the limit is exceeded. With `None`, ordinary bodies are unbounded and forms retain their separate default limit. Set an explicit limit on the application to cap large requests.
+- A stream is single-use. Calling `body()` first makes the bytes replayable. Reading raw bytes after consuming the stream or parsing a form raises `RuntimeError`.
+- A client leaving before the last chunk raises `ClientDisconnect`. The application ends the exchange without treating the partial body as complete.
+
+## Forms and uploads
+
+The `[app]` extra supports URL-encoded forms. For multipart forms, run `pip install 'canary-framework[forms]'`. The `[web]` extra includes this parser.
+
+```python
+from canary_framework.web.asgi.app import App, Request, UploadFile, post
+
+
+class ImportApi(App):
+    @post("/import")
+    async def inspect_files(self, request: Request) -> list[tuple[str, int]]:
+        form = await request.form(max_fields=20, max_files=4)
+        return [
+            (item.filename, item.size)
+            for item in form.getlist("files")
+            if isinstance(item, UploadFile)
+        ]
+```
+
+`form()` caches the first parsed `FormData`. Use `form[name]` for the last value and `form.getlist(name)` for every occurrence. Each value is UTF-8 text or an `UploadFile`. Defaults allow 1,000 fields, 100 files and 16 MiB in total. An explicit `max_body_size` replaces that byte limit and includes multipart boundaries and headers. Oversized forms return 413, malformed forms 400, and unsupported media types 415.
+
+Files spill to temporary storage above 1 MiB. Treat `filename` and `content_type` as client metadata and choose your own local paths. `size` counts file bytes. Read chunks with `await item.read(65536)` and rewind with `await item.seek(0)`. Use `await item.close()` for early release. The application closes all uploads when the exchange ends. Copy data before then if another task will use it later.
+
+## Headers and cookies
+
+HTTP and WebSocket connections expose `headers` and `cookies`. Header names are case-insensitive. Use `headers.getlist("link")` for repeated values. Assignment to `response.headers[name]` replaces previous values, and `response.headers.add(name, value)` appends one.
+
+```python
+from canary_framework.web.asgi.app import Response
+
+response = Response.json({"ok": True})
+response.set_cookie("theme", "dark", max_age=3600, secure=True, httponly=True)
+response.delete_cookie("previous", path="/")
+```
+
+Each call appends a separate `Set-Cookie` field. Use the original path and domain when deleting a cookie. Read a value with `request.cookies.get("theme")`.
+
+## Files and events
+
+Use `FileResponse` to stream a file from an application-selected path. `EventStream` encodes an async iterable as server-sent events (SSE).
+
+```python
+from collections.abc import AsyncIterator
+
+from canary_framework.web.asgi.app import App, EventStream, FileResponse, ServerSentEvent, get
+
+
+class Reports(App):
+    @get("/download")
+    async def download(self) -> FileResponse:
+        return FileResponse("data/latest.csv", filename="report.csv")
+
+    @get("/progress")
+    async def progress(self) -> EventStream:
+        async def events() -> AsyncIterator[str | ServerSentEvent]:
+            yield "Started"
+            yield ServerSentEvent("Done", event="progress", id="2", retry=3000)
+
+        return EventStream(events())
+```
+
+`FileResponse` reads 64 KiB chunks by default and returns 404 for a missing file. `HEAD` sends only headers without consuming a file or event stream. Event data may span multiple lines. `retry` is measured in milliseconds.
+
+The application closes iterators that support `aclose()` on completion, send failure, cancellation or client disconnect. Acquire and release subscriptions and cursors inside the generator with `try/finally`. Perform checks that may return an HTTP error before constructing the response. Once headers go out, the status cannot change.
