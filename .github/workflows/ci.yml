@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, "[0-9]+.x"]
+    branches: [main, develop, "[0-9]+.x"]
   pull_request:
-    branches: [main, "[0-9]+.x"]
+    branches: [main, develop, "[0-9]+.x"]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -35,13 +35,13 @@ jobs:
         run: uv sync --extra dev --python ${{ matrix.python-version }}
 
       - name: Lint (ruff)
-        run: uv run ruff check src/ tests/
+        run: uv run ruff check src/ tests/ benchmarks/
 
       - name: Format check (ruff)
-        run: uv run ruff format --check src/ tests/
+        run: uv run ruff format --check src/ tests/ benchmarks/
 
       - name: Type check (mypy strict)
-        run: uv run mypy src/ tests/
+        run: uv run mypy
 
       - name: Test & coverage
         run: uv run pytest --cov=src/canary_framework --cov-report=term --cov-report=xml --cov-fail-under=95
@@ -85,7 +85,7 @@ jobs:
         run: |
           uv run python -c "
           import importlib.util as u
-          present = [m for m in ('fastapi', 'uvicorn', 'wsproto', 'pydantic', 'pydantic_settings', 'python_multipart') if u.find_spec(m)]
+          present = [m for m in ('fastapi', 'uvicorn', 'wsproto', 'pydantic', 'pydantic_settings', 'python_multipart', 'httpx') if u.find_spec(m)]
           assert not present, present
           "
           uv run pytest tests/core tests/test tests/test_layering.py

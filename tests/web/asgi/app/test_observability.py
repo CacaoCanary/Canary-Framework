@@ -339,7 +339,7 @@ async def test_failures_observers_and_transport_errors(caplog: pytest.LogCapture
         await receive()
 
     async def broken_send(message: Message) -> None:
-        raise BrokenPipeError()
+        raise BrokenPipeError
 
     scope = {"type": "http", "method": "GET"}
     with pytest.raises(ValueError, match="application"):

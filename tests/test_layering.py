@@ -16,6 +16,7 @@ import pathlib
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 
 import pytest
 
@@ -67,33 +68,6 @@ def _layer(module: str) -> int:
     return found
 
 
-def _imports(path: pathlib.Path) -> list[str]:
-    tree = ast.parse(path.read_text())
-    out = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.ImportFrom)
-            and node.module
-            and node.module.startswith("canary_framework")
-        ):
-            out.append(node.module.removeprefix("canary_framework").lstrip("."))
-    return out
-
-
-def _imports_with_names(path: pathlib.Path) -> list[tuple[str, list[str]]]:
-    """每条 ``from canary_framework[.x] import a, b``：模块（去掉包名）与被 import 的名字。"""
-    out = []
-    for node in ast.walk(ast.parse(path.read_text())):
-        if (
-            isinstance(node, ast.ImportFrom)
-            and node.module
-            and node.module.startswith("canary_framework")
-        ):
-            module = node.module.removeprefix("canary_framework").lstrip(".")
-            out.append((module, [alias.name for alias in node.names]))
-    return out
-
-
 def _modules() -> list[tuple[str, pathlib.Path]]:
     return [
         (
@@ -102,6 +76,65 @@ def _modules() -> list[tuple[str, pathlib.Path]]:
         )
         for path in sorted(ROOT.rglob("*.py"))
     ]
+
+
+MODULES = dict(_modules())
+
+
+def _imports(source: str) -> Iterator[str]:
+    """Resolve both import forms, including imports inside functions and TYPE_CHECKING."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert not node.level, "use absolute imports so layer checks see the target"
+            assert node.module is not None
+            for alias in node.names:
+                # from 包 import 子模块 也要检查到子模块这一层。普通名字只计其来源包。
+                target = f"{node.module}.{alias.name}"
+                if (
+                    target.startswith("canary_framework.")
+                    and target.removeprefix("canary_framework.") in MODULES
+                ):
+                    yield target
+                else:
+                    yield node.module
+
+
+IMPORTS = {module: set(_imports(path.read_text())) for module, path in MODULES.items()}
+INTERNAL = {
+    module: {
+        target.removeprefix("canary_framework").lstrip(".")
+        for target in names
+        if target.split(".")[0] == "canary_framework"
+    }
+    for module, names in IMPORTS.items()
+}
+
+
+def test_both_import_forms_resolve_to_the_same_layer() -> None:
+    assert (
+        set(_imports("import canary_framework.web.client as client"))
+        == set(_imports("from canary_framework.web import client"))
+        == {"canary_framework.web.client"}
+    )
+    assert set(_imports("from canary_framework.core import Running")) == {"canary_framework.core"}
+
+
+def test_protocol_dependencies_stay_in_their_extensions() -> None:
+    """Check static imports too, including paths the import smoke test never executes."""
+    for module, names in IMPORTS.items():
+        external = (
+            {name.split(".")[0] for name in names} - sys.stdlib_module_names - {"canary_framework"}
+        )
+        if module.split(".")[0] in {"", "core", "test"} or module in {
+            "web",
+            "web.asgi",
+            "web.asgi.protocol",
+        }:
+            assert not external, (module, external)
+        if module != "web.client":
+            assert "httpx" not in external, module
 
 
 def _extension(module: str) -> str | None:
@@ -117,12 +150,12 @@ def _parents(extension: str) -> set[str]:
 
 
 def test_no_module_imports_a_layer_above_itself() -> None:
-    offenders = []
-    for module, path in _modules():
-        mine = _layer(module)
-        for imported in _imports(path):
-            if _layer(imported) > mine:
-                offenders.append(f"{module} -> {imported}")
+    offenders = [
+        f"{module} -> {target}"
+        for module, imports in INTERNAL.items()
+        for target in imports
+        if _layer(target) > _layer(module)
+    ]
     assert offenders == []
 
 
@@ -144,17 +177,17 @@ def test_extensions_use_only_public_exports_and_build_only_on_their_parents() ->
     后两者都只到包为止——``canary_framework.core.flow`` 或 ``canary_framework.web.asgi.protocol``
     是别人的内部。``from canary_framework import asgi`` 解析成 import 顶层包里的名字。
     """
-    offenders = []
-    for module, path in _modules():
+    offenders: list[str] = []
+    for module, imports in INTERNAL.items():
         mine = _extension(module)
         if mine is None:
             continue
         allowed = {"core", *_parents(mine)}
-        for imported, names in _imports_with_names(path):
-            targets = names if imported == "" else [imported]
-            for target in targets:
-                if target not in allowed and _extension(target) != mine:
-                    offenders.append(f"{module} -> {target}")
+        offenders.extend(
+            f"{module} -> {target}"
+            for target in imports
+            if target not in allowed and _extension(target) != mine
+        )
     assert offenders == []
 
 

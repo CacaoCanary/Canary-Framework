@@ -333,14 +333,19 @@ async def test_failed_listener_is_reported_once(
         raise failure
 
     monkeypatch.setattr(uvicorn.Server, "serve", crash)
-    with pytest.raises(ValueError if observe else ExceptionGroup) as raised:
-        async with Hello() as server:
+    server = Hello()
+
+    async def run() -> None:
+        async with server:
             trigger.set()
             if observe:
                 await entry_of(server).wait()
             else:
                 assert server._serving is not None
                 await asyncio.wait([server._serving])
+
+    with pytest.raises(ValueError if observe else ExceptionGroup) as raised:
+        await run()
     if observe:
         assert raised.value is failure
     else:

@@ -1,12 +1,14 @@
-"""Measure execution admission and in-memory ASGI calls without network I/O.
+"""Measure lifecycle, execution admission, ASGI and HTTPX without network I/O.
 
 用同一套解释器、依赖和脚本分别测量两版源码。例子::
 
     PYTHONPATH=src python benchmarks/context.py
+    PYTHONPATH=src python benchmarks/context.py --lifecycle
+    PYTHONPATH=src python benchmarks/context.py --runtime
     PYTHONPATH=src python benchmarks/context.py --client
     PYTHONPATH=../baseline/src python benchmarks/context.py --web
 
-每项预热一轮，取五轮中位数。建图、启动和关闭都在计时之外。
+每项预热一轮，取五轮中位数。建图和 init 在计时之外。只有 cycle 项计入启动和关闭。
 """
 
 import argparse
@@ -31,20 +33,63 @@ async def measure(label: str, run: Work, count: int = 15_000) -> None:
     print(f"{label:28s} {statistics.median(samples[1:]):6.2f} µs", flush=True)
 
 
-async def admission(size: int) -> None:
-    from canary_framework import Context
-
-    root: type = Canary
+def chain(size: int) -> Canary:
+    root: type[Canary] = Canary
     for i in range(1, size):
         root = type(f"Node{i}", (Canary,), {"dependency": dep(root)})
 
-    async with root() as unit:
+    return root()
+
+
+async def admission(size: int) -> None:
+    from canary_framework import Context
+
+    async with chain(size) as unit:
 
         async def execute() -> None:
             async with Context(unit):
                 pass
 
         await measure(f"Context / {size} units", execute)
+
+
+async def cycles(unit: Canary, label: str, count: int) -> None:
+    """Measure repeated start/stop on an initialized graph."""
+    await unit.init()
+
+    async def cycle() -> None:
+        await unit.start()
+        await unit.stop()
+
+    await measure(label, cycle, count)
+
+
+async def runtime() -> None:
+    """Separate the cost of keeping a task alive from the cost of admitting work."""
+    from canary_framework import Context, Running, entry_of, start
+
+    class Worker(Canary):
+        @start
+        def launch(self) -> Running:
+            return Running(asyncio.Event().wait())
+
+    unit = Worker()
+    await cycles(unit, "cycle / 1 running task", 3000)
+    async with unit:
+        entry = entry_of(unit)
+
+        async def execute() -> None:
+            async with Context(unit):
+                pass
+
+        async def budgeted() -> None:
+            async with Context(unit, budget=10) as ctx, ctx.child(budget=1) as child:
+                child.remaining()
+
+        await measure("Context / running task", execute)
+        await measure("budget / parent + child", budgeted)
+        assert not entry.done()
+    assert entry.done()
 
 
 async def web() -> None:
@@ -129,6 +174,9 @@ async def outbound() -> None:
             await measure("Client", managed, count=3000)
         async with Context(downstream, budget=300) as job:
             job.bind(REQUEST_ID, "id")
+            check = await downstream.http.get("/")
+            assert check.request.headers["X-Request-ID"] == "id"
+            assert 0 < int(check.request.headers["X-Canary-Budget-Ms"]) <= 300_000
             await measure("Client / ID + budget", forward, count=3000)
 
 
@@ -137,7 +185,18 @@ async def main() -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--web", action="store_true", help="only measure ASGI calls")
     group.add_argument("--client", action="store_true", help="only measure outbound calls")
+    group.add_argument("--lifecycle", action="store_true", help="only measure ordinary start/stop")
+    group.add_argument(
+        "--runtime", action="store_true", help="measure managed work and child budgets"
+    )
     args = parser.parse_args()
+    if args.lifecycle:
+        for size, count in ((1, 3000), (100, 50), (1000, 5)):
+            await cycles(chain(size), f"cycle / {size} units", count)
+        return
+    if args.runtime:
+        await runtime()
+        return
     if args.client:
         await outbound()
         return

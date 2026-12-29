@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import pytest
@@ -97,7 +98,7 @@ Event = tuple[int, str]
 def build(units: tuple[UnitSpec, ...], log: list[Event]) -> type[Canary]:
     """Build one Canary class per spec, plus a root that depends on all of them."""
 
-    def hook(index: int, phase: str, spec: Hook):  # type: ignore[no-untyped-def]
+    def hook(index: int, phase: str, spec: Hook) -> Callable[[Canary], Awaitable[None]]:
         async def run(self: Canary) -> None:
             log.append((index, f"{phase}_begin" if phase != "stop" else "stop"))
             try:

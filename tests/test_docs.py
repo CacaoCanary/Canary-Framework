@@ -16,14 +16,15 @@ EXAMPLE = re.compile(
 
 
 def _examples() -> list[tuple[str, str, str]]:
-    examples = []
+    examples: list[tuple[str, str, str]] = []
     for locale in ("en", "zh"):
         for page in sorted((DOCS / locale).rglob("*.md")):
             text = page.read_text(encoding="utf-8")
             matches = list(EXAMPLE.finditer(text))
             assert len(matches) == text.count("<!-- verify -->"), page
-            for match in matches:
-                examples.append((f"{locale}/{match['file']}", match["code"], match["output"]))
+            examples.extend(
+                (f"{locale}/{match['file']}", match["code"], match["output"]) for match in matches
+            )
     en = [name[3:] for name, _, _ in examples if name.startswith("en/")]
     zh = [name[3:] for name, _, _ in examples if name.startswith("zh/")]
     assert en and en == zh, "Both languages must cover the same examples"
@@ -44,6 +45,7 @@ def test_guide_example(name: str, code: str, output: str, tmp_path: Path) -> Non
         cwd=tmp_path,
         text=True,
         encoding="utf-8",
+        check=False,
         capture_output=True,
         timeout=15,
     )

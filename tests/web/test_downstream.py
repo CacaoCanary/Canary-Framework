@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from canary_framework import Context, Key, dep, init
+from canary_framework import Context, Key, dep, entry_of, init, stop
 from canary_framework.web import BUDGET_HEADER, request_id
 from canary_framework.web.asgi.app import App, Monitor, Request, Response, get
 from canary_framework.web.asgi.server import Server
@@ -198,3 +198,74 @@ async def test_relay_closes_upstream_before_pool_on_every_exit(outcome: str) -> 
             chunks = ["start", "end"] if outcome == "complete" else ["start"]
             assert log == ["read", *chunks, "closed"]
     assert pool.is_closed
+
+
+async def test_shutdown_keeps_the_client_until_the_inflight_request_and_listener_finish() -> None:
+    """真实监听器停机，仍在等待下游的请求应保有预算、标识与连接池。"""
+    received, release, stopping = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    order: list[str] = []
+
+    async def peer(request: httpx.Request) -> httpx.Response:
+        received.set()
+        await release.wait()
+        assert request.headers["x-request-id"] == "in-flight"
+        assert 0 < int(request.headers[BUDGET_HEADER]) <= 5_000
+        assert not pool.is_closed
+        return httpx.Response(200, text="ok")
+
+    class Downstream(Client):
+        forward_budget = True
+        forward_request_id = True
+
+        def build(self) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                base_url="https://orders.test", transport=httpx.MockTransport(peer)
+            )
+
+        @stop
+        def check_order(self) -> None:
+            assert listener.done() and pool.is_closed
+            order.append("pool closed")
+
+    class Gateway(Measured):
+        orders = dep(Downstream)
+        budget = 10.0
+
+        @get("/")
+        async def relay(self, ctx: Context) -> Response:
+            async with ctx.child(budget=5):
+                response = await self.orders.http.get("/")
+            assert Context.current() is ctx and request_id() == "in-flight"
+            order.append("response")
+            return Response(response.content)
+
+    class Listener(Server, access_log=False):
+        port = 0
+        gateway = dep(Gateway)
+
+    async def shutdown() -> None:
+        stopping.set()
+        await server.stop()
+
+    async with (
+        asyncio.timeout(10),
+        Listener() as server,
+        httpx.AsyncClient(trust_env=False) as caller,
+        asyncio.TaskGroup() as tasks,
+    ):
+        pool = server.gateway.orders.http
+        listener = entry_of(server)
+        response = tasks.create_task(
+            caller.get(f"http://127.0.0.1:{server.port}/", headers={"x-request-id": "in-flight"})
+        )
+        try:
+            await received.wait()
+            shutdown_task = tasks.create_task(shutdown())
+            await stopping.wait()
+            assert not listener.done() and not pool.is_closed
+        finally:
+            release.set()
+        assert (await response).text == "ok"
+        await listener.wait()
+        await shutdown_task
+    assert order == ["response", "pool closed"]

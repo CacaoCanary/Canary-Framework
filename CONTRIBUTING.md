@@ -10,6 +10,15 @@ bug reports are all welcome.
 Ask questions in Discussions · Q&A. Propose new APIs or behaviour changes in Discussions · Ideas
 before writing code (see [Governance](https://github.com/CacaoCanary/Canary-Framework/blob/main/GOVERNANCE.md)).
 
+## 需求边界 / Scope
+
+先对照 [Context、Client 与 Runtime 的设计边界](https://cacaocanary.github.io/Canary-Framework/zh/architecture/#boundaries)。
+在 PR 中写清使用场景、可观察的验收结果和留给宿主的决定。变更资源归属或退出顺序时，补充失败和取消路径的回归测试。
+
+Check the [design boundaries](https://cacaocanary.github.io/Canary-Framework/architecture/#boundaries).
+Describe the use case, observable acceptance criteria and decisions left to the host in the PR.
+Cover failure and cancellation when ownership or shutdown order changes.
+
 ## 环境搭建 / Development setup
 
 ```bash
@@ -29,9 +38,9 @@ Use `uv sync --extra dev` for code and tests. Add `--extra docs` to build the do
 3. 本地跑通全部检查 / Run all checks locally:
 
 ```bash
-uv run ruff check src/ tests/               # lint
-uv run ruff format --check src/ tests/      # 格式检查 / format check
-uv run mypy src/ tests/                     # 类型检查 / type check
+uv run ruff check src/ tests/ benchmarks/           # lint
+uv run ruff format --check src/ tests/ benchmarks/  # 格式检查 / format check
+uv run mypy                                         # 类型检查 / type check
 uv run pytest --cov=src/canary_framework --cov-fail-under=95   # 测试 + 覆盖率 / tests + coverage
 uv run mkdocs build --strict                # 改了文档时 / when docs changed
 ```
@@ -39,6 +48,18 @@ uv run mkdocs build --strict                # 改了文档时 / when docs change
 4. 提交 PR。行为变化须同时更新中英文文档与 `CHANGELOG.md` 的 `[Unreleased]` 一节。
    Open a PR. Behaviour changes must update the English and Chinese docs and the
    `[Unreleased]` section of `CHANGELOG.md`.
+
+Ruff 同时检查库、测试和基准脚本，覆盖异步阻塞、忙等、异常断言和导入方向。
+Mypy 严格检查库、测试和当前基准。`benchmarks/comparison.py` 固定使用旧发布版和独立依赖，
+只做 Ruff 检查。提交钩子从已同步的项目环境运行这两个工具。
+
+Ruff checks the library, tests and benchmarks for blocking async calls, polling, exception
+assertions and absolute imports. Strict mypy covers the library, tests and current benchmarks.
+The historical `benchmarks/comparison.py` uses its own pinned environment and gets Ruff checks.
+The hooks use the tools from the synced project environment.
+
+热路径改动请参考[性能基线与复测命令](https://github.com/CacaoCanary/Canary-Framework/blob/main/benchmarks/README.md)。
+For hot-path changes, include the baseline revision, workload and results in the PR.
 
 ## 可运行的文档示例 / Runnable documentation examples
 

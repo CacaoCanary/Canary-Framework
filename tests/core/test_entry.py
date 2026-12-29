@@ -282,7 +282,7 @@ async def test_startup_surfaces_a_dependency_failure_only_once() -> None:
             trigger.set()
             await asyncio.wait([self.listener.task])
 
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(ValueError, match="gone") as raised:
         async with Registration():
             pytest.fail("lost the listener while starting")
     assert raised.value is failure

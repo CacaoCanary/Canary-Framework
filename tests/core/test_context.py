@@ -21,6 +21,7 @@ from canary_framework import (
     start,
     stop,
 )
+from canary_framework.core.flow.scope import Users
 from canary_framework.test import running, unit
 
 pytestmark = pytest.mark.integration
@@ -126,11 +127,14 @@ async def test_original_error_survives_cleanup_and_suppression() -> None:
             seen.append("inner")
             raise RuntimeError("release")
 
-    with pytest.raises(ValueError, match="body") as caught:
+    async def fail_body() -> None:
         async with Context() as ctx:
             await ctx.enter(outer())
             assert await ctx.enter(inner()) == 3
             raise ValueError("body")
+
+    with pytest.raises(ValueError, match="body") as caught:
+        await fail_body()
     assert "release" in caught.value.__notes__[0]
     assert seen == ["inner", "body"]
 
@@ -155,11 +159,14 @@ async def test_commit_failure_reaches_outer_manager_in_the_same_task() -> None:
         yield
         raise RuntimeError("commit failed")
 
-    with pytest.raises(RuntimeError, match="commit failed"):
+    async def fail_commit() -> None:
         async with Context() as ctx:
             await ctx.enter(borrow())
             assert local.get() == "inside"
             await ctx.enter(commit())
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        await fail_commit()
     assert local.get(None) is None
     assert seen == ["commit failed"]
 
@@ -227,16 +234,24 @@ async def test_stop_waits_for_every_execution_and_cleanup_then_restarts() -> Non
     class Fake(Worker):
         pass
 
+    draining = asyncio.Event()
+
+    class ObservedUsers(Users):
+        async def wait(self) -> None:
+            draining.set()
+            await super().wait()
+
     async with running(Api, {Worker: Fake()}) as app:
         owner = unit(app, Worker)
         db = owner.db
+        track = scope_of(app).track(Worker, start)
+        track.users = ObservedUsers()
         async with Context(owner) as ctx:
             await ctx.enter(nullcontext())
             async with Context(owner):
                 shutdown = asyncio.create_task(app.stop())
-                async with asyncio.timeout(2):
-                    while not scope_of(app).track(Worker, start).draining:
-                        await asyncio.sleep(0)
+                await asyncio.wait_for(draining.wait(), 2)
+                assert track.draining
                 with pytest.raises(LifecycleError, match="stopping"):
                     async with Context(owner):
                         pytest.fail("new work during shutdown")

@@ -41,6 +41,34 @@ The order `canary → flow → meta → errors` allows imports pointing down acr
 `tests/test_layering.py` inspects imports and fails on a reverse dependency.
 This keeps HTTP knowledge outside the core while extensions reuse its lifecycle.
 
+## Design and scope {#boundaries}
+
+Follow an order request. `Server` listens, `App` opens a `Context` and `Client` sends a request
+through its pool. The request returns its borrowed stream while the pool stays open for the next
+caller. If the listener exits, work already in flight must still get a chance to finish.
+For each change, identify who owns the resource, who observes the outcome and who can end the work.
+
+| Owner | Required behaviour | Caller or host policy |
+| --- | --- | --- |
+| [Context](context.md) | One writer per execution. Children inherit bindings and the earlier deadline. Wait for children, then release borrowed resources in reverse order in the owning task. | When to start a child and whether to cancel at expiry. Bindings stay local. |
+| [Client](extensions/client.md) | Each started client unit owns one native HTTPX pool. Callers borrow `http` and response streams. Response cookies never accumulate across requests. | Target, authentication, retries and idempotency. Opt in per upstream to same-origin ID and budget forwarding. |
+| [Runtime](lifecycle.md#entry) | Each phase entry reports readiness and local completion separately. Cancelling an observer leaves the work running. Join local tasks before releasing dependencies. | Signals, restart, failure isolation and application exit policy. A root's `Entry` observes only its own work. |
+
+### Acceptance cases
+
+| Situation | Observable result | Regression tests |
+| --- | --- | --- |
+| Parent budget of 5 seconds, child budget of 30 | Equal deadlines. Unbounded contexts skip clock reads. Admission checks only the entry unit. | `tests/core/test_budget.py` and `test_context.py` |
+| Two requests share a pool and a redirect targets another origin | Bindings stay isolated. Forwarding rejects the cross-origin send. Network timeouts can only shrink. | `tests/web/test_client.py` and `test_downstream.py` |
+| Listener exits during registration | A direct dependent checks again after its startup hooks and rolls back. The host retains control of already started units. | `tests/web/asgi/server/test_server.py` |
+| Two ongoing tasks on one unit finish at different times | First exit closes local admission. `wait()` waits for both. Old handles keep their original result after restart. | `tests/core/test_entry.py` |
+| A protocol or dependency is added | The core still imports only the standard library. HTTPX stays in `web.client` and the other web extras install independently. | `tests/test_layering.py` |
+
+Start with a reproducible scenario and its failure outcome. Prefer composition when existing
+declarations, phases and contexts express the requirement. When changing identity, propagation,
+ownership or exit order, update this table, regression tests and compatibility notes together.
+Compare hot paths with a baseline using the same interpreter, dependencies and workload.
+
 ## Design trade-offs {#tradeoffs}
 
 | Decision | Benefit | Cost |

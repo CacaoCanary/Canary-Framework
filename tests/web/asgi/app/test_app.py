@@ -543,18 +543,25 @@ async def test_any_asgi_server_can_serve_it(pool_log: list[str]) -> None:
 
     import uvicorn
 
+    ready = asyncio.Event()
+
+    class Listener(uvicorn.Server):
+        async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            await super().startup(sockets)
+            ready.set()
+
     app = Pooled()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
-    sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_config=None))
-    serving = asyncio.create_task(server.serve(sockets=[sock]))
-    while not server.started:
-        await asyncio.sleep(0.01)
-    async with httpx.AsyncClient() as http:
-        answer = await http.get(f"http://127.0.0.1:{sock.getsockname()[1]}/")
-    server.should_exit = True
-    await serving
-    sock.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP) as sock:
+        sock.bind(("127.0.0.1", 0))
+        server = Listener(uvicorn.Config(app, lifespan="on", log_config=None))
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            async with httpx.AsyncClient() as http:
+                answer = await http.get(f"http://127.0.0.1:{sock.getsockname()[1]}/")
+        finally:
+            server.should_exit = True
+            await serving
     assert answer.json() == {"log": ["pool open"]}
     assert pool_log == ["pool open", "pool close"]
 

@@ -70,7 +70,7 @@ async def test_streaming_and_replay() -> None:
     assert [chunk async for chunk in request.stream()] == [b"abcd"]
     assert await incoming(limit=0).body() == b""
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="max_body_size"):
         incoming(limit=-1)
     with pytest.raises(HTTPError) as error:
         await incoming(b"abc", b"d", limit=3).body()
@@ -101,7 +101,7 @@ async def test_urlencoded_repeated_blank_and_unicode() -> None:
     assert form.getlist("k") == ["first", "", "猫"]
     assert form.getlist("missing") == []
     await request.aclose()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="form limits"):
         await incoming().form(max_fields=-1)
 
 
@@ -243,7 +243,7 @@ async def test_file_download_and_head(tmp_path: Path) -> None:
     with pytest.raises(HTTPError) as error:
         FileResponse(tmp_path)
     assert error.value.status == 404
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="chunk_size"):
         FileResponse(path, chunk_size=0)
 
 
@@ -259,9 +259,9 @@ async def test_sse_encoding() -> None:
         body
         == b"data: hello\n\nevent: tick\nid: 3\nretry: 450\ndata: a\ndata: b\ndata: c\ndata: \n\n"
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Invalid SSE"):
         ServerSentEvent("hello", id="bad\nid").encode()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="retry"):
         ServerSentEvent("hello", retry=-1).encode()
 
 

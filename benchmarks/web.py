@@ -3,6 +3,7 @@
 同一组接口写两遍，各起一个进程，用同一个压测客户端逐个场景打::
 
     uv run python benchmarks/web.py
+    uv run python benchmarks/web.py --only canary
     uv run python benchmarks/web.py --seconds 5 --connections 128 --routes 0
 
 - ``fastapi``：FastAPI 应用，由 ``uvicorn.run`` 服务。
@@ -299,6 +300,9 @@ def main() -> None:
     parser.add_argument("--connections", type=int, default=64, help="并发的长连接数")
     parser.add_argument("--processes", type=int, default=2, help="压测客户端的进程数")
     parser.add_argument("--routes", type=int, default=500, help="额外的带参数接口条数")
+    parser.add_argument(
+        "--only", choices=sorted(SERVERS), help="只测一个框架，便于在两个提交间对照"
+    )
     parser.add_argument("--serve", choices=sorted(SERVERS), help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -306,13 +310,19 @@ def main() -> None:
         SERVERS[args.serve](args.port, args.routes)
         return
 
-    measured = {stack: measure(stack, args) for stack in ("fastapi", "canary")}
     print(
         f"{args.connections} connections, {args.seconds:g}s per scenario, "
         f"{args.routes} extra routes\n"
     )
-    print(f"{'':9}{'fastapi':>26}{'canary':>26}")
     columns = f"{'req/s':>10}{'p50 ms':>8}{'p99 ms':>8}"
+    if args.only:
+        print(f"{'scenario':9}{columns}")
+        for name, (rps, p50, p99) in measure(args.only, args).items():
+            print(f"{name:9}{rps:>10.0f}{p50:>8.2f}{p99:>8.2f}")
+        return
+
+    measured = {stack: measure(stack, args) for stack in ("fastapi", "canary")}
+    print(f"{'':9}{'fastapi':>26}{'canary':>26}")
     print(f"{'scenario':9}{columns}{columns}{'ratio':>8}")
     for name in measured["fastapi"]:
         theirs, ours = measured["fastapi"][name], measured["canary"][name]
