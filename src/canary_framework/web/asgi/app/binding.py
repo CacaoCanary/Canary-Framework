@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import inspect
 import types
@@ -18,7 +17,7 @@ from pydantic_core import to_json
 
 from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
 from canary_framework.web.asgi.app.http import HTTPError, Request, Response
-from canary_framework.web.asgi.app.injection import Inject, Lifetime, provide
+from canary_framework.web.asgi.app.injection import Inject, Lifetime, provide, run_sync
 from canary_framework.web.asgi.app.routes import WEBSOCKET, Route
 from canary_framework.web.asgi.app.websocket import WebSocket
 
@@ -177,7 +176,7 @@ class Endpoint:
         if self._awaits:
             result = await self.call(**arguments)
         else:
-            result = await asyncio.to_thread(self.call, **arguments)
+            result = await run_sync(self.call, **arguments)
         return respond(result, self.status, self._dump)
 
     async def serve(self, socket: WebSocket) -> None:
@@ -377,7 +376,7 @@ async def invoke(call: Callable[..., Any], /, *args: Any) -> Any:
     """
     if inspect.iscoroutinefunction(call):
         return await call(*args)
-    return await asyncio.to_thread(call, *args)
+    return await run_sync(call, *args)
 
 
 def respond(result: Any, status: int = 200, dump: Callable[[Any], bytes] = to_json) -> Response:

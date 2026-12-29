@@ -377,3 +377,60 @@ def test_invalid_markers_fail_immediately() -> None:
         Inject(42)  # type: ignore[arg-type]
     with pytest.raises(DeclarationError, match="unknown scope"):
         Inject(no_args, scope="invalid")  # type: ignore[arg-type]
+
+
+async def test_cancelling_a_sync_handler_keeps_its_borrowed_session_alive_until_it_returns() -> (
+    None
+):
+    import threading
+
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    class Worker(App):
+        session = dep(Session)
+
+        @get
+        def blocking(self, events: Annotated[list[str], Inject(Session)]) -> None:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=3)
+            events.append("worker finished")
+
+    async with Worker() as app, _client(app) as client:
+        task = asyncio.create_task(client.get("/"))
+        await asyncio.wait_for(entered.wait(), 2)
+        try:
+            task.cancel()
+            await asyncio.sleep(0)
+            assert app.session.events == ["open"]
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert app.session.events == ["open", "worker finished", "CancelledError", "close"]
+
+
+class Shared(Canary):
+    def __init__(self) -> None:
+        self.entries = 0
+
+    async def __aenter__(self) -> Shared:
+        self.entries += 1
+        return await super().__aenter__()
+
+    def __call__(self) -> Shared:
+        return self
+
+
+async def test_returning_a_unit_does_not_enter_its_application_lifetime_again() -> None:
+    class Site(App):
+        shared = dep(Shared)
+
+        @get
+        async def home(self, value: Annotated[Shared, Inject(Shared)]) -> int:
+            assert self.shared is value
+            return value.entries
+
+    async with Site() as app, _client(app) as client:
+        assert (await client.get("/")).json() == 0

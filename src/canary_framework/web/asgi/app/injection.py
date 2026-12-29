@@ -107,6 +107,27 @@ class Resources:
             del self._stacks[scope]
 
 
+async def run_sync[**P, T](call: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+    """Wait for a synchronous borrower to finish before releasing its dependencies.
+
+    取消等待线程的任务不能中断线程。让线程正常归还借走的依赖，再向外抛出取消。
+    """
+    worker = asyncio.create_task(asyncio.to_thread(call, *args, **kwargs))
+    cancelled = None
+    while not worker.done():
+        try:
+            await asyncio.wait([worker])
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        if failure := worker.exception():
+            cancelled.add_note(f"during synchronous call: {failure!r}")
+        elif inspect.iscoroutine(value := worker.result()):
+            value.close()
+        raise cancelled
+    return worker.result()
+
+
 async def provide(
     call: Callable[..., Any], arguments: dict[str, Any], resources: Resources, scope: Lifetime
 ) -> Any:
@@ -121,7 +142,7 @@ async def provide(
     elif inspect.iscoroutinefunction(call):
         value = await call(**arguments)
     else:
-        value = await asyncio.to_thread(call, **arguments)
+        value = await run_sync(call, **arguments)
         if inspect.isawaitable(value):
             value = await value
     # 单元本身支持 async with，但生命周期属于应用图，不能由单次请求提前释放。
