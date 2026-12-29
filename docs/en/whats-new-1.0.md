@@ -1,12 +1,15 @@
 # What's New in 1.0
 
-1.0 is the first stable release. The API introduced in 0.10 is now covered by
-[Semantic Versioning](versioning.md): no breaking changes until 2.0, and anything removed is
-deprecated for at least one minor release first.
+1.0 is the first stable release. It brought the public core API introduced in 0.10 under
+the [compatibility policy](versioning.md). The policy allows removals only in major releases,
+after at least one minor release with a deprecation warning.
 
-Coming from 0.9.x? Start with [Upgrading from 0.9.x](upgrading-from-0.9.md). For what came
-after, see [What's New in 1.1](whats-new-1.1.md), [What's New in 1.2](whats-new-1.2.md) and
-[What's New in 1.3](whats-new.md).
+Version 1.1 was an exception. If your code calls the engine directly, review the
+[two breaking changes in 1.1](whats-new-1.1.md) before upgrading.
+
+Coming from 0.9.x? Start with [Upgrading from 0.9.x](upgrading-from-0.9.md). For later
+changes, see [What's New in 1.2](whats-new-1.2.md), [What's New in 1.3](whats-new-1.3.md)
+and the [latest release](whats-new.md).
 
 ## Replacing a dependency across the graph
 

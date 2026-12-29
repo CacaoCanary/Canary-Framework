@@ -164,13 +164,13 @@ async with Gateway():  # 依赖先启动，然后开始监听
 应用与服务器只认 ASGI 协议，所以也可以拆开用：`app = LibraryApi()` 之后 `uvicorn main:app`，
 或者让 `Server` 服务一个 FastAPI 应用。
 
-扩展包目前是暂行的：API 仍可能在次版本中调整。
-
 ## 稳定性
 
-1.0 是第一个稳定版本。公开 API 遵循
-[语义化版本](https://cacaocanary.github.io/Canary-Framework/zh/versioning/)：2.0 之前不做
-破坏性变更，任何移除都至少提前一个次版本弃用。
+根据[兼容性约定](https://cacaocanary.github.io/Canary-Framework/zh/versioning/)，
+核心的稳定公开 API 在次版本中保持兼容。Canary 只在主版本升级时移除这些 API，
+并至少提前一个次版本发出弃用警告。扩展包的 API 目前是暂行的，可能在次版本中调整。
+
+如果你的代码直接调用引擎，从 1.0 升级前请查看 [1.1 的两处破坏性变更](https://cacaocanary.github.io/Canary-Framework/zh/whats-new-1.1/)。
 
 ## 文档
 
