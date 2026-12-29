@@ -25,7 +25,7 @@ class Uploads(App):
 
 ## 表单与上传
 
-URL 编码表单内置于 `[app]`。解析 multipart 表单需要 `pip install 'canary-framework[forms]'`，`[web]` 已包含。
+安装 `canary-framework[app]` 即可解析 URL 编码表单和 multipart 表单。
 
 ```python
 from canary_framework.web.asgi.app import App, Request, UploadFile, post

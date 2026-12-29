@@ -1,6 +1,6 @@
 """Application units: a small web framework whose routers and application are units.
 
-应用单元。需要 pydantic：``pip install canary-framework[app]``::
+应用单元。安装 ``canary-framework[app]`` 即可使用参数校验、文件上传和 OpenAPI::
 
     from canary_framework import dep
     from canary_framework.web.asgi.app import App, Router, get, post

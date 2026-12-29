@@ -8,10 +8,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 - HTTP supports explicit parameter sources, optional response validation, request size limits,
   repeated headers, cookies, forms, uploads, file downloads, SSE, `@head` and `@options`.
-  Install `[forms]` or `[web]` for multipart uploads.
+  The `[app]` extra includes multipart uploads and OpenAPI.
 
   HTTP 支持显式参数来源、按需校验响应、请求体限额、重复头、Cookie、表单、上传、
-  文件下载、SSE、`@head` 和 `@options`。multipart 上传需要 `[forms]` 或 `[web]`。
+  文件下载、SSE、`@head` 和 `@options`。安装 `[app]` 即可使用 multipart 上传和 OpenAPI。
 - `Inject` resolves nested providers once per request or WebSocket connection. Resources
   can close before HTTP transmission or when the entire response finishes.
 
@@ -29,6 +29,12 @@ This project follows Keep a Changelog and Semantic Versioning.
   `Monitor` 提供请求标识、完成事件、Prometheus 指标和健康检查。独立管理应用可按需公开依赖图与生命周期快照。
 
 ### Changed
+
+- A plain install and `[core]` both use only the standard library. `[web]` installs the
+  application and server. `[all]` adds configuration and leaves developer tools optional.
+
+  默认安装与 `[core]` 都只需要标准库。`[web]` 包含应用和服务器，`[all]` 额外包含配置管理。
+  文档、测试和开发工具分别通过 `[docs]`、`[test]`、`[dev]` 安装。
 
 - The `Allow` header on 405 responses includes `HEAD` when a `GET` endpoint handles it.
 

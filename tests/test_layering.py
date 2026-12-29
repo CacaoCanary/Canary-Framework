@@ -15,6 +15,7 @@ import ast
 import pathlib
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -152,6 +153,15 @@ def test_extensions_use_only_public_exports_and_build_only_on_their_parents() ->
                 if target not in allowed and _extension(target) != mine:
                     offenders.append(f"{module} -> {target}")
     assert offenders == []
+
+
+def test_default_install_and_core_extra_have_no_runtime_dependencies() -> None:
+    """默认安装与显式 core 都保持零依赖，应用内的功能不单列安装项。"""
+    with (ROOT.parents[1] / "pyproject.toml").open("rb") as file:
+        project = tomllib.load(file)["project"]
+    extras = project["optional-dependencies"]
+    assert set(extras) == {"core", "config", "app", "server", "web", "all", "docs", "test", "dev"}
+    assert project["dependencies"] == extras["core"] == []
 
 
 def test_importing_the_package_loads_nothing_but_the_core() -> None:

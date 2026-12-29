@@ -1,6 +1,6 @@
 """Bounded form parsing and request-owned uploaded files.
 
-仅 multipart 需要 python-multipart。文件边收边写，解析失败（含取消）也要关闭已经创建的文件。
+文件边收边写，解析失败（含取消）也要关闭已经创建的文件。
 """
 
 from __future__ import annotations
@@ -8,6 +8,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator, Mapping
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qsl
+
+from python_multipart import MultipartParser
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import parse_options_header
 
 from canary_framework.web.asgi.app.sync import run_sync
 
@@ -109,13 +113,6 @@ async def parse_form(
         return form
     if media != "multipart/form-data":
         raise FormError(415, "Expected form data")
-    try:
-        from python_multipart import MultipartParser
-        from python_multipart.exceptions import MultipartParseError
-        from python_multipart.multipart import parse_options_header
-    except ImportError as exc:
-        raise RuntimeError("For multipart forms install 'canary-framework[forms]'") from exc
-
     _, options = parse_options_header(content_type)
     boundary = options.get(b"boundary")
     if not boundary or len(boundary) > 70 or b"\r" in boundary or b"\n" in boundary:
@@ -184,8 +181,6 @@ class _Parts:
         self.value.clear()
 
     def open(self) -> None:
-        from python_multipart.multipart import parse_options_header
-
         disposition, options = parse_options_header(self.headers.get(b"content-disposition"))
         if disposition.lower() != b"form-data" or b"name" not in options:
             raise FormError(400, "Missing form-data name")

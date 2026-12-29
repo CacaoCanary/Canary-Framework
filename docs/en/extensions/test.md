@@ -1,7 +1,8 @@
 # Testing
 
 `canary_framework.test` is two test helpers. It depends on the core only — nothing extra to
-install — and is not tied to any test framework.
+install — and is not tied to any test framework. The `canary-framework[test]` extra installs
+pytest, pytest-asyncio, pytest-cov and Hypothesis.
 
 ```python
 from canary_framework.test import running, unit

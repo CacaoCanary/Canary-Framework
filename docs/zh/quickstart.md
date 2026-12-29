@@ -6,7 +6,16 @@
 pip install canary-framework
 ```
 
-需要 Python 3.12 或更高版本。
+需要 Python 3.12 或更高版本。默认安装等同于 `canary-framework[core]`，只使用标准库。
+`running()` 和 `unit()` 等[测试辅助](extensions/test.md)也随核心提供。
+
+按需选择安装项，例如 `pip install "canary-framework[web]"`。
+
+- `config` 提供[配置管理](extensions/config.md)。
+- `app` 提供 [ASGI 应用](extensions/app.md)，包含表单上传和 OpenAPI。`server` 提供 [ASGI 服务器](extensions/server.md)。
+- `web` 同时安装 `app` 和 `server`。`all` 安装全部运行时功能，包括 `web` 和 `config`。
+- `docs` 安装文档工具，`test` 安装测试工具。`dev` 包含 `all`、`test` 和框架开发工具。
+  同时开发框架和文档时可安装 `canary-framework[dev,docs]`。
 
 ## 第一个单元
 

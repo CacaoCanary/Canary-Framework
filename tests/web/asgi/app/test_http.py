@@ -301,17 +301,6 @@ async def test_sse_always_releases_the_source(failure: str) -> None:
         assert closed.is_set()
 
 
-async def test_missing_multipart_extra_is_reported_on_first_use(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import sys
-
-    monkeypatch.setitem(sys.modules, "python_multipart", None)
-    assert (await incoming(b"title=Canary").form())["title"] == "Canary"
-    with pytest.raises(RuntimeError, match=r"canary-framework\[forms\]"):
-        await incoming(FIELD + END, media=MULTIPART).form()
-
-
 async def test_cancelled_parser_waits_for_the_file_writer(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 

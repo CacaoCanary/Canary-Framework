@@ -2,7 +2,7 @@
 
 `canary_framework.web.asgi.app` is a small web framework: routers are units, the application
 is a unit, and the application unit **is itself an ASGI application**. It stands on the
-application side of the ASGI protocol and depends only on pydantic.
+application side of the ASGI protocol and uses Pydantic and python-multipart.
 
 ```bash
 pip install "canary-framework[app]"        # the application only
@@ -10,8 +10,8 @@ pip install "canary-framework[web]"        # the application + this framework's 
 ```
 
 Use `dep()` for application units and [`Inject`](injection.md) for resources owned by one request
-or WebSocket connection. See [middleware and guards](middleware.md), [OpenAPI](openapi.md)
-and [observability](observability.md). The `[web]` extra includes multipart support.
+or WebSocket connection. The `[app]` extra includes [file uploads](http.md),
+[middleware and guards](middleware.md), [OpenAPI](openapi.md) and [observability](observability.md).
 
 ## Who serves it
 

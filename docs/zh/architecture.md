@@ -45,7 +45,7 @@ canary            门面：Canary 基类与 dep()
 | `test/` | `running` 与 `unit` | `core` | 无 |
 | `config/` | `Settings` | `core` | pydantic-settings |
 | `web/asgi/` | 协议层：ASGI 应用的类型与 `dispatch` | 无，只用标准库 | 无 |
-| `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web.asgi` | pydantic，multipart 上传另需 python-multipart |
+| `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web.asgi` | pydantic、python-multipart |
 | `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, wsproto |
 
 `web/asgi` 按协议的两侧分成两个子包。`app` 是应用一侧：应用单元自己就是一个 ASGI 应用，可以

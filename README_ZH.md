@@ -24,7 +24,7 @@
 pip install canary-framework
 ```
 
-需要 Python 3.12 或更高版本。安装不会引入任何第三方包。
+需要 Python 3.12 或更高版本。默认安装等同于 `canary-framework[core]`，不引入任何第三方依赖。
 
 ## 模型
 
@@ -115,17 +115,20 @@ app = FastAPI(lifespan=lifespan)
 
 ## 扩展包
 
-四个可选的包与核心平级。核心从不 import 它们，所以 `pip install canary-framework` 依旧
-零依赖。
+根据用途选择安装项，例如 `pip install "canary-framework[web]"`。也可以组合安装，如 `canary-framework[web,test]`。
 
-| 包 | 内容 | 安装 |
-|---|---|---|
-| [`canary_framework.test`](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) | `running()` 与 `unit()`：带替身启动一张图 | 已包含 |
-| [`canary_framework.config`](https://cacaocanary.github.io/Canary-Framework/zh/extensions/config/) | `Settings`：同时是单元的 pydantic-settings 模型 | `canary-framework[config]` |
-| [`canary_framework.web.asgi.app`](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/) | 应用单元：一个小型 Web 框架，应用自己就是 ASGI 应用，可交给任何 ASGI 服务器 | `canary-framework[app]` |
-| [`canary_framework.web.asgi.server`](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/) | 服务器单元：监听是生命周期的一部分，服务任何 ASGI 应用 | `canary-framework[server]` |
+| 安装项 | 包含的能力 |
+|---|---|
+| `core`（默认） | 依赖注入、生命周期和[测试辅助](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) |
+| `config` | [配置管理](https://cacaocanary.github.io/Canary-Framework/zh/extensions/config/) |
+| `app` | [ASGI 应用](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/)，含表单、文件上传和 OpenAPI |
+| `server` | [ASGI 服务器](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/)，含 WebSocket 支持 |
+| `web` | `app` + `server` |
+| `all` | 全部运行时功能，即 `config` + `web` |
+| `docs` | MkDocs 文档构建工具 |
+| `test` | pytest、异步测试、覆盖率和 Hypothesis |
+| `dev` | `all` + `test`，另含跨框架测试、代码检查和提交钩子工具 |
 
-在源码目录运行 `pip install ".[web]"` 可同时安装应用、服务器和 multipart 解析器。
 用 `dep()` 共享连接池，用 [`Inject`](docs/zh/extensions/injection.md) 在每次请求时获取事务，
 在发送响应前提交或回滚。同一组接口还支持 [HTTP 流与文件](docs/zh/extensions/http.md)、
 [中间件与拦截器](docs/zh/extensions/middleware.md)、[OpenAPI](docs/zh/extensions/openapi.md)

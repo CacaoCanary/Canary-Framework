@@ -1,7 +1,7 @@
 # Web 应用
 
 `canary_framework.web.asgi.app` 是一个小的 Web 框架：路由是单元，应用也是单元，而且应用单元
-**自己就是一个 ASGI 应用**。它站在 ASGI 协议的应用一侧，只依赖 pydantic。
+**自己就是一个 ASGI 应用**。它站在 ASGI 协议的应用一侧，依赖 Pydantic 和 python-multipart。
 
 ```bash
 pip install "canary-framework[app]"        # 只要应用
@@ -9,8 +9,8 @@ pip install "canary-framework[web]"        # 应用 + 本框架的服务器单�
 ```
 
 连接池、客户端等长寿命单元用 `dep()` 声明。每个请求及 WebSocket 连接独有的资源用
-[`Inject`](injection.md) 获取。可按需使用[中间件与拦截器](middleware.md)、
-[OpenAPI](openapi.md) 和[可观测性](observability.md)。安装 `[web]` 同时包含 multipart 上传支持。
+[`Inject`](injection.md) 获取。`[app]` 包含[文件上传](http.md)、[中间件与拦截器](middleware.md)、
+[OpenAPI](openapi.md) 和[可观测性](observability.md)。
 
 ## 谁来服务它
 

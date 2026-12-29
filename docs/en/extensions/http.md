@@ -25,7 +25,7 @@ class Uploads(App):
 
 ## Forms and uploads
 
-The `[app]` extra supports URL-encoded forms. For multipart forms, run `pip install 'canary-framework[forms]'`. The `[web]` extra includes this parser.
+Install `canary-framework[app]` to parse both URL-encoded and multipart forms.
 
 ```python
 from canary_framework.web.asgi.app import App, Request, UploadFile, post

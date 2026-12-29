@@ -19,6 +19,9 @@ uv sync --all-extras
 uv run pre-commit install
 ```
 
+只开发和测试代码可用 `uv sync --extra dev`。构建文档时再加 `--extra docs`。
+Use `uv sync --extra dev` for code and tests. Add `--extra docs` to build the documentation.
+
 `examples/` 是 [Canary-Framework-Example](https://github.com/CacaoCanary/Canary-Framework-Example)
 的子模块，需要时拉取 / `examples/` is a submodule; fetch it when needed:
 

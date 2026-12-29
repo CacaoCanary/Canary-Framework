@@ -24,7 +24,7 @@
 pip install canary-framework
 ```
 
-Requires Python 3.12 or newer. Installing pulls in no third-party packages.
+Requires Python 3.12 or newer. A plain install is equivalent to `canary-framework[core]` and has no third-party dependencies.
 
 ## The model
 
@@ -122,17 +122,20 @@ app = FastAPI(lifespan=lifespan)
 
 ## Extensions
 
-Four optional packages sit beside the core. The core never imports them, so
-`pip install canary-framework` stays dependency-free.
+Choose an extra with `pip install "canary-framework[web]"` or combine extras as in `canary-framework[web,test]`.
 
-| Package | What it is | Install |
-|---|---|---|
-| [`canary_framework.test`](https://cacaocanary.github.io/Canary-Framework/extensions/test/) | `running()` and `unit()` — start a graph on test doubles | included |
-| [`canary_framework.config`](https://cacaocanary.github.io/Canary-Framework/extensions/config/) | `Settings` — a pydantic-settings model that is a unit | `canary-framework[config]` |
-| [`canary_framework.web.asgi.app`](https://cacaocanary.github.io/Canary-Framework/extensions/app/) | Application units — a small web framework whose application is itself an ASGI app, for any ASGI server | `canary-framework[app]` |
-| [`canary_framework.web.asgi.server`](https://cacaocanary.github.io/Canary-Framework/extensions/server/) | The server unit — listening is part of the lifecycle, and it serves any ASGI app | `canary-framework[server]` |
+| Extra | What it provides |
+|---|---|
+| `core` (default) | Dependency injection, lifecycle and [test helpers](https://cacaocanary.github.io/Canary-Framework/extensions/test/) |
+| `config` | [Configuration](https://cacaocanary.github.io/Canary-Framework/extensions/config/) |
+| `app` | [ASGI application](https://cacaocanary.github.io/Canary-Framework/extensions/app/), including forms, uploads and OpenAPI |
+| `server` | [ASGI server](https://cacaocanary.github.io/Canary-Framework/extensions/server/) with WebSocket support |
+| `web` | `app` + `server` |
+| `all` | All runtime features, combining `config` and `web` |
+| `docs` | MkDocs documentation tools |
+| `test` | pytest, async testing, coverage and Hypothesis |
+| `dev` | `all` + `test`, plus integration test clients, linting, type checking and commit hooks |
 
-From this checkout, `pip install ".[web]"` installs the application, server and multipart parser.
 Use `dep()` for a shared connection pool and [`Inject`](docs/en/extensions/injection.md) for
 a transaction that closes before the response is sent. The same endpoints support
 [HTTP streams and files](docs/en/extensions/http.md), [middleware and guards](docs/en/extensions/middleware.md),
