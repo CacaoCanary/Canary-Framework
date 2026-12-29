@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any
+from typing import Any, Never
 
 from canary_framework.core import Canary, LifecycleError, init, scope_of, start
 from canary_framework.web.asgi import Application
 from canary_framework.web.asgi.app.binding import Endpoint, invoke, respond
 from canary_framework.web.asgi.app.http import HTTPError, Request, Response
-from canary_framework.web.asgi.app.router import Table, collect
+from canary_framework.web.asgi.app.middleware import Chain, answer, connect, layers_of
+from canary_framework.web.asgi.app.router import Table, mounts
 from canary_framework.web.asgi.app.routes import ERRORS, WEBSOCKET, marked
 from canary_framework.web.asgi.app.websocket import WebSocket, WebSocketClosedError
 
@@ -130,25 +131,27 @@ class App(Canary):
         # HTTP 与 WebSocket 各一张表：同一路径可以两者都有，互不影响。
         http, sockets = Table(), Table()
         endpoints = []
-        for path, route, call in collect(self):
+        outer = layers_of(self)
+        for path, route, call, chain in mounts(self, "", outer):
             table = sockets if route.method == WEBSOCKET else http
-            endpoints.append(table.add(path, route, call))
+            endpoints.append(table.add(path, route, call, chain))
         handlers: _Handlers = {}
         for call, types in marked(self, ERRORS):
             handlers.update(dict.fromkeys(types, call))
         self.endpoints = tuple(endpoints)
-        self.app = _Web(http, sockets, handlers)
+        self.app = _Web(http, sockets, handlers, outer)
 
 
 class _Web:
     """ASGI 应用本身：查表、调用接口、把异常变成响应。"""
 
-    __slots__ = ("_handlers", "_sockets", "_table")
+    __slots__ = ("_handlers", "_outer", "_sockets", "_table")
 
-    def __init__(self, table: Table, sockets: Table, handlers: _Handlers) -> None:
+    def __init__(self, table: Table, sockets: Table, handlers: _Handlers, outer: Chain) -> None:
         self._table = table
         self._sockets = sockets
         self._handlers = handlers
+        self._outer = outer
 
     async def __call__(
         self,
@@ -172,18 +175,23 @@ class _Web:
     async def _answer(self, request: Request) -> Response:
         found = self._table.find(request.scope["path"])
         if found is None:
-            raise HTTPError(404)
+            return await answer(request, self._outer, _not_found)
         methods, values = found
         method = request.scope["method"]
         hit = methods.get(method)
         if hit is None and method == "HEAD":
             hit = methods.get("GET")
         if hit is None:
-            raise HTTPError(405, headers={"allow": ", ".join(sorted(methods))})
-        endpoint, names = hit
+
+            async def not_allowed(_: Request) -> Response:
+                raise HTTPError(405, headers={"allow": ", ".join(sorted(methods))})
+
+            return await answer(request, self._outer, not_allowed)
+        endpoint, names, chain = hit
+        request.scope["canary.route"] = endpoint.path
         if names:
             request.path_params = dict(zip(names, values, strict=True))
-        return await endpoint(request)
+        return await answer(request, chain, endpoint)
 
     async def _connect(self, scope: _Message, receive: _Receive, send: _Send) -> None:
         """WebSocket：查表、调用接口；接口结束时连接若还开着，按结束的方式关闭它。
@@ -196,12 +204,14 @@ class _Web:
         try:
             found = self._sockets.find(scope["path"])
             if found is None:
-                raise HTTPError(404)
-            methods, values = found
-            endpoint, names = methods[WEBSOCKET]
-            if names:
-                socket.path_params = dict(zip(names, values, strict=True))
-            await endpoint.serve(socket)
+                await connect(socket, self._outer, _not_found)
+            else:
+                methods, values = found
+                endpoint, names, chain = methods[WEBSOCKET]
+                socket.scope["canary.route"] = endpoint.path
+                if names:
+                    socket.path_params = dict(zip(names, values, strict=True))
+                await connect(socket, chain, endpoint.serve)
         except WebSocketClosedError:
             return
         except Exception as exc:
@@ -229,6 +239,10 @@ class _Web:
             return Response.json({"detail": exc.detail}, status=exc.status, headers=exc.headers)
         _log.error("%s %s failed", request.method, request.path, exc_info=exc)
         return Response.json({"detail": "Internal Server Error"}, status=500)
+
+
+async def _not_found(_: Request | WebSocket) -> Never:
+    raise HTTPError(404)
 
 
 def _refuse(exc: Exception) -> Response:
