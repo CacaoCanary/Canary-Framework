@@ -9,10 +9,10 @@ import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any, Never
 
-from canary_framework.core import Canary, LifecycleError, init, scope_of, start
+from canary_framework.core import Canary, DeclarationError, LifecycleError, init, scope_of, start
 from canary_framework.web.asgi import Application
 from canary_framework.web.asgi.app.binding import Endpoint, invoke, respond
-from canary_framework.web.asgi.app.http import HTTPError, Request, Response
+from canary_framework.web.asgi.app.http import ClientDisconnect, HTTPError, Request, Response
 from canary_framework.web.asgi.app.middleware import Chain, answer, connect, layers_of
 from canary_framework.web.asgi.app.router import Table, mounts
 from canary_framework.web.asgi.app.routes import ERRORS, WEBSOCKET, marked
@@ -70,6 +70,8 @@ class App(Canary):
 
     #: 被服务器单元服务时应答的路径前缀。请求按最长前缀分发，应用看到的仍是完整路径。
     path: str = "/"
+    #: HTTP 请求体的字节上限。None 保留旧行为，只有表单解析有默认上限。
+    max_body_size: int | None = None
     #: 处理请求的 ASGI 应用，``@init`` 之后可用。可以在子类的 ``@init`` 里包上中间件。
     app: Application
     #: 全部接口，只读，``@init`` 之后可用。自己的在前，然后是依赖的路由单元的，按声明顺序。
@@ -129,6 +131,10 @@ class App(Canary):
     @init
     def _assemble(self) -> None:
         # HTTP 与 WebSocket 各一张表：同一路径可以两者都有，互不影响。
+        if self.max_body_size is not None and (
+            type(self.max_body_size) is not int or self.max_body_size < 0
+        ):
+            raise DeclarationError("App.max_body_size must be a non-negative integer or None")
         http, sockets = Table(), Table()
         endpoints = []
         outer = layers_of(self)
@@ -139,19 +145,27 @@ class App(Canary):
         for call, types in marked(self, ERRORS):
             handlers.update(dict.fromkeys(types, call))
         self.endpoints = tuple(endpoints)
-        self.app = _Web(http, sockets, handlers, outer)
+        self.app = _Web(http, sockets, handlers, outer, self.max_body_size)
 
 
 class _Web:
     """ASGI 应用本身：查表、调用接口、把异常变成响应。"""
 
-    __slots__ = ("_handlers", "_outer", "_sockets", "_table")
+    __slots__ = ("_handlers", "_max_body_size", "_outer", "_sockets", "_table")
 
-    def __init__(self, table: Table, sockets: Table, handlers: _Handlers, outer: Chain) -> None:
+    def __init__(
+        self,
+        table: Table,
+        sockets: Table,
+        handlers: _Handlers,
+        outer: Chain,
+        max_body_size: int | None,
+    ) -> None:
         self._table = table
         self._sockets = sockets
         self._handlers = handlers
         self._outer = outer
+        self._max_body_size = max_body_size
 
     async def __call__(
         self,
@@ -165,22 +179,31 @@ class _Web:
             return
         if kind != "http":
             return
-        request = Request(scope, receive)
+        request = Request(scope, receive, max_body_size=self._max_body_size)
+        try:
+            await self._serve_http(request, send)
+        except ClientDisconnect:
+            # 对端已离开，不能再发送错误响应。
+            return
+        finally:
+            await request.aclose()
+
+    async def _serve_http(self, request: Request, send: _Send) -> None:
         sending = False
         try:
             async with request._lifetime("request"):
                 async with request._lifetime("call"):
                     response = await self._answer(request)
                 sending = True
-                await response.send(send)
+                await request.respond(response, send)
         except Exception as exc:
             # 事务先看到原异常，再由 @error 转为响应。发出响应后不能再补发错误响应。
-            if sending:
+            if sending or isinstance(exc, ClientDisconnect):
                 raise
             async with request._lifetime("request"):
                 async with request._lifetime("call"):
                     response = await self._recover(request, exc)
-                await response.send(send)
+                await request.respond(response, send)
 
     async def _answer(self, request: Request) -> Response:
         found = self._table.find(request.scope["path"])

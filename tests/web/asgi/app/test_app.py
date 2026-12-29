@@ -30,6 +30,7 @@ from canary_framework.web.asgi.app import (
     post,
     put,
 )
+from canary_framework.web.asgi.app.http import ClientDisconnect
 from canary_framework.web.asgi.server import Server
 
 pytestmark = pytest.mark.functional
@@ -292,7 +293,7 @@ async def test_a_return_annotation_that_cannot_be_serialised_falls_back(
     assert (await http.get("/api/misc/untyped")).json() == {"n": 1}
 
 
-async def test_a_body_cut_short_by_a_disconnect_is_what_arrived() -> None:
+async def test_a_disconnect_never_returns_a_truncated_body() -> None:
     messages = iter(
         [{"type": "http.request", "body": b"ab", "more_body": True}, {"type": "http.disconnect"}]
     )
@@ -301,8 +302,8 @@ async def test_a_body_cut_short_by_a_disconnect_is_what_arrived() -> None:
         return next(messages)
 
     request = Request({"type": "http"}, receive)
-    assert await request.body() == b"ab"
-    assert await request.body() == b"ab", "读过一次之后是缓存"
+    with pytest.raises(ClientDisconnect):
+        await request.body()
 
 
 # --- 异常 -------------------------------------------------------------------
