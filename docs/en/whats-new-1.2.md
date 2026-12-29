@@ -4,8 +4,8 @@
 changes what one way of writing a subclass does, so it comes first. Nothing else needs
 changing.
 
-For the current release, see [What's New in 1.3](whats-new.md); for earlier ones,
-[What's New in 1.1](whats-new-1.1.md) and [What's New in 1.0](whats-new-1.0.md).
+For later changes, see [What's New in 1.3](whats-new-1.3.md) and the [latest release](whats-new.md).
+For earlier versions, see [What's New in 1.1](whats-new-1.1.md) and [What's New in 1.0](whats-new-1.0.md).
 
 ## Behaviour fix: overriding a dependency by name replaces it
 
