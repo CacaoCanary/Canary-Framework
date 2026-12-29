@@ -6,11 +6,33 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Added
 
+- `Running` lets a phase hand over ongoing work once ready. `entry_of(unit)` exposes that
+  round's completion, including the ASGI server's listener.
+  进入钩子可在就绪后用 `Running` 交出持续工作。`entry_of(unit)` 可观察本轮工作的结束，
+  包括 ASGI 服务器监听任务的退出。
+
+- Execution budgets give `Context` an inherited deadline without scheduling cancellation.
+  核心支持执行预算，子执行只能收紧父截止时间，到期不会自动取消任务。
+
+- `web.client.Client` manages an HTTPX pool, isolates cookies and supports opt-in request ID
+  and remaining budget propagation. `App` can cap incoming budgets.
+  新增 HTTPX 客户端单元，管理连接池、隔离 Cookie，支持按服务传播请求标识与剩余预算。
+  `App` 可以设置本地预算上限。
+
 - `Context` and `Key` give one execution its own bindings and borrowed resources. Shutdown
   waits for active executions to return their resources before stopping the unit.
   核心新增 `Context` 和 `Key`，每次执行独立保存绑定与借用的资源。停机先等在途执行归还资源，再停止单元。
 
 ### Changed
+
+- `await enter(unit, phase)` now returns an `Entry`. Code that tested for `None` or typed the
+  result as `None` must update that assumption. `unit.init()` and `unit.start()` still return `None`.
+  `await enter(unit, phase)` 现在返回 `Entry`。直接检查 `None` 或将返回类型标注为 `None`
+  的调用方需相应调整。`unit.init()` 和 `unit.start()` 仍返回 `None`。
+
+- The `web` extra includes HTTPX. The standalone `app`, `server` and default installs keep
+  their existing dependencies.
+  `web` 安装项新增 HTTPX，单独安装 `app`、`server` 以及默认安装时依赖保持不变。
 
 - HTTP and WebSocket handlers, providers and monitoring now share the core execution
   model. The lifecycle snapshot reports active contexts and draining units.

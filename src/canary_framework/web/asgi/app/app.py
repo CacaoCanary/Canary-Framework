@@ -17,6 +17,7 @@ from canary_framework.core import (
     scope_of,
     start,
 )
+from canary_framework.web import BUDGET_HEADER, MAX_BUDGET_MS
 from canary_framework.web.asgi import Application, connection_context
 from canary_framework.web.asgi.app.binding import Endpoint, invoke, respond
 from canary_framework.web.asgi.app.http import ClientDisconnect, HTTPError, Request, Response
@@ -26,11 +27,27 @@ from canary_framework.web.asgi.app.routes import ERRORS, WEBSOCKET, marked
 from canary_framework.web.asgi.app.websocket import WebSocket, WebSocketClosedError
 
 _log = logging.getLogger("canary_framework.web.asgi.app")
+_BUDGET = BUDGET_HEADER.lower().encode("ascii")
+_BUDGET_DIGITS = len(str(MAX_BUDGET_MS))
 
 type _Message = MutableMapping[str, Any]
 type _Receive = Callable[[], Awaitable[_Message]]
 type _Send = Callable[[_Message], Awaitable[None]]
 type _Handlers = dict[type[Exception], Callable[..., Any]]
+
+
+def _incoming_budget(scope: _Message, local: float | None) -> float | None:
+    """A single unsigned millisecond value may only shorten the local budget."""
+    found = None
+    for name, value in scope.get("headers", ()):
+        if name.lower() != _BUDGET:
+            continue
+        if found is not None or len(value) > _BUDGET_DIGITS or not value.isdigit():
+            return local
+        found = int(value) / 1000
+    if found is None:
+        return local
+    return found if local is None else min(local, found)
 
 
 class App(Canary):
@@ -79,6 +96,9 @@ class App(Canary):
     path: str = "/"
     #: HTTP 请求体的字节上限。None 时仅表单解析有默认上限。
     max_body_size: int | None = None
+    #: 每个请求或连接的本地时间预算（秒）。只在可信入口接受上游传来的剩余毫秒数。
+    budget: float | None = None
+    accept_budget = False
     #: 处理请求的 ASGI 应用，``@init`` 之后可用。可以在子类的 ``@init`` 里包上中间件。
     app: Application
     #: 全部接口，只读，``@init`` 之后可用。自己的在前，然后是依赖的路由单元的，按声明顺序。
@@ -105,7 +125,8 @@ class App(Canary):
                 f"Start it ('async with app:', or a Server unit that depends on it), "
                 f"or let the ASGI server send lifespan messages."
             ) from None
-        async with connection_context(scope, self):
+        budget = _incoming_budget(scope, self.budget) if self.accept_budget else self.budget
+        async with connection_context(scope, self, budget=budget):
             await app(scope, receive, send)
 
     async def _lifespan(self, receive: _Receive, send: _Send) -> None:

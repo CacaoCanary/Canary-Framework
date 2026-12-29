@@ -9,7 +9,7 @@ lab: request
 
 ```bash
 pip install "canary-framework[app]"        # 只要应用
-pip install "canary-framework[web]"        # 应用 + 本框架的服务器单元
+pip install "canary-framework[web]"        # 应用、服务器单元和 HTTP 客户端
 ```
 
 连接池、客户端等长寿命单元用 `dep()` 声明。每个请求及 WebSocket 连接独有的资源用

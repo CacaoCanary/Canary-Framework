@@ -13,7 +13,7 @@ pip install "canary-framework[server]"
 
 ## 端口什么时候可用？ {#port}
 
-先用 `pip install "canary-framework[web]" httpx` 安装应用、服务器和测试客户端。
+先用 `pip install "canary-framework[web]"` 安装应用、服务器和测试客户端。
 这里仅监听本机回环地址，`port = 0` 让操作系统选择空闲端口。程序发出一次真实的 HTTP 请求后自动退出。
 
 <!-- verify -->
@@ -226,7 +226,7 @@ uvicorn 本身不带 WebSocket 实现，`canary-framework[server]` 一并装上 
 响应拒绝握手时（见 [Web 应用 › WebSocket](app.md#websocket)），它会误报一条 "ASGI callable
 returned without completing handshake." 错误日志。要换实现，写类参数 `ws=...`。
 
-## 进程归 Canary
+## 进程归 Canary {#process}
 
 生命周期由 Canary 驱动，因此：
 
@@ -234,18 +234,44 @@ returned without completing handshake." 错误日志。要换实现，写类参�
 - 没有 `--reload` 与 `--workers`。需要它们时不用 `Server`，把[应用单元](app.md)直接交给
   uvicorn。
 
-响应信号的入口：
+只等系统信号时，监听器提前退出，主协程却可能还在等待。比如设置 `limit_max_requests=1` 后，
+第一条请求处理完，监听任务就会正常返回。下面的 Unix 入口同时等待退出信号和
+[本轮监听任务](../lifecycle.md#entry)，任何一方完成都会离开 `async with`。
 
 ```python
+import asyncio
+import signal
+
+from canary_framework import entry_of
+
+
 async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    signals = (signal.SIGINT, signal.SIGTERM)
+    for sig in signals:
         loop.add_signal_handler(sig, stop.set)
-
-    async with Gateway():
-        await stop.wait()
+    try:
+        async with Gateway() as gateway:
+            listener = asyncio.create_task(entry_of(gateway).wait())
+            signal_received = asyncio.create_task(stop.wait())
+            try:
+                await asyncio.wait(
+                    {listener, signal_received}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if listener.done():
+                    await listener
+            finally:
+                listener.cancel()
+                signal_received.cancel()
+                await asyncio.gather(listener, signal_received, return_exceptions=True)
+    finally:
+        for sig in signals:
+            loop.remove_signal_handler(sig)
 ```
+
+`listener` 是观察任务。取消它只停止等待，实际监听器仍由 `Server` 的停止钩子关闭。
+监听失败时，`await listener` 会抛出原异常。
 
 `Server` 不必是根单元。守护进程顺带开一个管理端口，就是根上多一条 `dep(AdminServer)`。
 

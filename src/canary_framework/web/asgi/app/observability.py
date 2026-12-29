@@ -15,7 +15,8 @@ from time import perf_counter, time
 from typing import Any
 from uuid import uuid4
 
-from canary_framework.core import Canary, Context, Key, init, scope_of, start
+from canary_framework.core import Canary, init, scope_of, start
+from canary_framework.web import REQUEST_ID
 from canary_framework.web.asgi import Application, connection_context, dispatch
 from canary_framework.web.asgi.app.http import Response
 
@@ -26,20 +27,10 @@ type _Check = Callable[[], bool | Awaitable[bool]]
 type _Series = tuple[str, str, str, str, str]
 
 _log = logging.getLogger(__name__)
-_REQUEST_ID = Key[str]()
 _VALID_ID = re.compile(rb"[A-Za-z0-9._:-]{1,128}")
 _methods = frozenset(
     ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE"]
 )
-
-
-def request_id() -> str | None:
-    """Return the monitored connection's request ID in the current context.
-
-    在请求任务及继承其上下文的代码中可用。没有监控上下文时返回 None。
-    """
-    ctx = Context.current()
-    return ctx.get(_REQUEST_ID) if ctx is not None else None
 
 
 def _identifier(scope: _Message) -> str:
@@ -236,7 +227,7 @@ class Monitor(Canary):
                     completed = True
 
             async with connection_context(scope, self if self._managed else None) as ctx:
-                ctx.bind(_REQUEST_ID, identifier)
+                ctx.bind(REQUEST_ID, identifier)
                 self._active[protocol] += 1
                 started_at = time()
                 started = perf_counter()

@@ -23,6 +23,7 @@ from time import perf_counter
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.context import check_wait
+from canary_framework.core.flow.entry import FINISHED, Entry
 from canary_framework.core.flow.graph import closure, include
 from canary_framework.core.flow.invoke import invoke
 from canary_framework.core.flow.leave import rollback, wait_all
@@ -31,13 +32,14 @@ from canary_framework.core.meta.introspect import hooks_of
 from canary_framework.core.meta.phase import Phase, start
 
 
-async def enter(unit: object, phase: Phase) -> None:
+async def enter(unit: object, phase: Phase) -> Entry:
     """Enter *phase* across *unit*'s dependency graph, dependencies first.
 
     在 *unit* 的依赖图上进入一次 *phase*：依赖先于依赖者，互不依赖的单元同时进入。同一个
     单元的同一个阶段只运行一次，无论有多少单元依赖它。任何钩子运行之前，先检查依赖是否
     成环、前驱阶段是否已进入。
 
+    :return: 本单元本轮进入的句柄。返回时已就绪，等待句柄可观察持续工作的结束。
     :raises LifecycleError: *phase* 声明了前驱，而某个待进入的单元尚未进入前驱。
     :raises CircularDependencyError: 依赖成环，异常携带走到环上的路径。
     :raises ConstructionError: 某个单元需要构造参数。
@@ -50,10 +52,10 @@ async def enter(unit: object, phase: Phase) -> None:
         if scope.track(cls, phase).state is State.IDLE:
             _require_predecessor(scope, cls, phase)
     scope.known.setdefault(phase.name, phase)
-    await _run(scope, phase, nodes)
+    return await _run(scope, phase, nodes)
 
 
-async def _run(scope: Scope, phase: Phase, nodes: list[type]) -> None:
+async def _run(scope: Scope, phase: Phase, nodes: list[type]) -> Entry:
     """Enter *phase* on every idle node, each once its dependencies have entered.
 
     认领空闲的节点，各建一个任务；其余节点只被等待。每个任务各自完成——失败不取消其他
@@ -67,7 +69,7 @@ async def _run(scope: Scope, phase: Phase, nodes: list[type]) -> None:
             check_wait(scope, nodes[-1])
         await asyncio.wait(leaving)
     loop = asyncio.get_running_loop()
-    outcomes: dict[type, asyncio.Future[None]] = {}
+    outcomes: dict[type, asyncio.Future[Entry]] = {}
     claimed: list[type] = []
     for cls in nodes:
         track = scope.track(cls, phase)
@@ -97,20 +99,18 @@ async def _run(scope: Scope, phase: Phase, nodes: list[type]) -> None:
             )
         raise
     _raise_failures(tasks)
-    if nodes[-1] not in claimed:  # 根节点正由另一次调用进入：等它的结果
-        root = outcomes[nodes[-1]]
+    # 并发离开可能已重置 Track。始终从认领时捕获的 future 取这一轮的结果。
+    root = outcomes[nodes[-1]]
+    if not root.done():
         await asyncio.wait([root])
-        if root.cancelled():
-            raise asyncio.CancelledError()
-        if (failure := root.exception()) is not None:
-            raise failure
+    return root.result()
 
 
 async def _step(
     scope: Scope,
     phase: Phase,
     cls: type,
-    waits: list[asyncio.Future[None]],
+    waits: list[asyncio.Future[Entry]],
     leave_errors: list[Exception],
 ) -> None:
     """Enter one node once its dependencies have entered, and settle its outcome.
@@ -128,10 +128,16 @@ async def _step(
         for dependency in waits:
             if not _succeeded(dependency):
                 raise _cause_of(dependency, cls)
+            dependency.result()._require_active()
         started = perf_counter()
         track.unit = scope.instance(cls)
         for hook in hooks_of(track.unit, phase):
-            await invoke(hook)
+            await invoke(hook, track if phase.leave is not None else None)
+        # 自身启动期间，直接依赖的持续工作也可能已经结束。
+        for dependency in waits:
+            dependency.result()._require_active()
+        if track.entry is not None:
+            track.entry._require_active()
     except BaseException as exc:
         track.state = State.FAILED
         if started is not None:
@@ -150,7 +156,7 @@ async def _step(
         track.enter_result = "ok"
         track.enter_seconds = perf_counter() - started
         track.state = State.ENTERED
-        outcome.set_result(None)
+        outcome.set_result(track.entry or FINISHED)
 
 
 async def _uninterrupted[T](work: Awaitable[T]) -> T:
@@ -177,7 +183,7 @@ def _require_predecessor(scope: Scope, cls: type, phase: Phase) -> None:
         raise LifecycleError(f"{cls.__name__}: {phase.after} has not run, call it before {phase}")
 
 
-def _succeeded(future: asyncio.Future[None]) -> bool:
+def _succeeded(future: asyncio.Future[Entry]) -> bool:
     """Whether a settled outcome is a success.
 
     结果是否成功。
@@ -185,7 +191,7 @@ def _succeeded(future: asyncio.Future[None]) -> bool:
     return not future.cancelled() and future.exception() is None
 
 
-def _cause_of(dependency: asyncio.Future[None], cls: type) -> BaseException:
+def _cause_of(dependency: asyncio.Future[Entry], cls: type) -> BaseException:
     """The exception a node fails with when *dependency* did not enter.
 
     依赖失败时沿用它的异常对象（汇总时按对象去重，同一个失败只报告一次）；依赖被取消时
@@ -224,7 +230,7 @@ def _one_failure(failures: list[BaseException]) -> BaseException:
     return BaseExceptionGroup(f"{len(distinct)} unit(s) failed", distinct)
 
 
-def _settled(future: asyncio.Future[None]) -> None:
+def _settled(future: asyncio.Future[Entry]) -> None:
     """Retrieve a settled future's exception so the interpreter does not warn at exit.
 
     取走已设置的异常，避免解释器退出时报告异常未被取用。

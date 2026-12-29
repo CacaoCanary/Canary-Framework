@@ -86,6 +86,80 @@ LifecycleError: Config: @init has not run, call it before @start
 
 报出的是依赖链上第一个尚未 `init` 的单元，不一定是你调用的那个。
 
+## 就绪和结束 {#entry}
+
+假设接收器只处理一条消息。收件箱创建好，发送者就可以投递。如果 `@start` 一直等到
+消息到达才返回，依赖它的发送者就没有机会启动。
+
+让钩子在收件箱就绪时返回 `Running(self.receive())`。`enter()` 交回本轮的 `Entry`，
+接收任务可以继续等待消息。运行下面的例子，注意 `closed` 出现的时机。
+
+<!-- verify -->
+```python title="entry.py"
+import asyncio
+
+from canary_framework import Canary, Running, enter, start, stop
+
+
+class Receiver(Canary):
+    @start
+    def open(self) -> Running:
+        self.inbox = asyncio.Queue()
+        return Running(self.receive())
+
+    async def receive(self) -> None:
+        print("received", await self.inbox.get())
+
+    @stop
+    def close(self) -> None:
+        print("closed")
+
+
+async def main():
+    receiver = Receiver()
+    await receiver.init()
+    entry = await enter(receiver, start)
+    try:
+        print("ready, done?", entry.done())
+        receiver.inbox.put_nowait("hello")
+        await entry.wait()
+        print("done?", entry.done())
+    finally:
+        await receiver.stop()
+
+
+asyncio.run(main())
+```
+
+```text title="python entry.py"
+ready, done? False
+received hello
+done? True
+closed
+```
+
+| 时点 | 发生了什么 |
+|---|---|
+| `await enter(receiver, start)` 返回 | 本单元的进入钩子已经成功，依赖者可以启动 |
+| `await entry.wait()` 返回 | 本轮接收工作正常结束，资源仍由单元持有 |
+| `await receiver.stop()` 返回 | 接收器及不再使用的依赖完成回收 |
+
+普通连接池的 `@start` 在建立连接后直接返回，`entry.done()` 此时就是 `True`，连接池仍可用。
+对于持续工作，钩子应先完成订阅、端口监听等就绪条件，再交出协程或已启动的任务。
+`Running` 只适用于有配对离开阶段的进入钩子。
+
+通过 `async with` 启动时可以用 `entry_of(receiver)` 取到同一份结果。它只包含接收器自己的任务。
+如果根单元只声明了一个 `receiver = dep(Receiver)`，要等接收器结束就调用
+`await entry_of(root.receiver).wait()`。[服务器入口](extensions/server.md#process) 演示了如何同时等信号和监听器退出。
+
+**先结束的任务会影响谁？** 同一单元可以在多个钩子中返回 `Running`。任意一个结束后，
+这个单元的 `start` 阶段就拒绝新的 `Context`，已有执行仍可收尾。`wait()` 会等全部本地任务结束。
+尚在启动的直接依赖者会在钩子返回时检查依赖，发现任务已结束就回滚。已经就绪的依赖者由宿主决定如何处理。
+
+**如何停机？** 单元先等待在途 `Context` 退出。离开钩子可以通知协议正常关闭并等候确认。
+随后内核取消并等完剩余任务，再释放依赖。每条消息可以单独使用 `Context(receiver)`，
+避免在整个监听循环里持有它，否则停止钩子可能一直等着循环先退出。
+
 ## 停止
 
 单元从 `@start` **开始**时就持有它获取的东西，而不是等它完成——因此启动到一半失败的单元

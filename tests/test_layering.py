@@ -34,6 +34,7 @@ LAYERS = {
     "test": 6,
     "config": 6,
     "web": 6,
+    "web.client": 7,
     "web.asgi.protocol": 7,
     "web.asgi": 8,
     "web.asgi.server": 9,
@@ -54,7 +55,7 @@ LAYERS = {
 }
 
 #: 扩展包。带点的是子包：它可以依赖自己的各级父包，除此之外扩展包之间互不依赖。
-EXTENSIONS = ("test", "config", "web", "web.asgi", "web.asgi.app", "web.asgi.server")
+EXTENSIONS = ("test", "config", "web", "web.client", "web.asgi", "web.asgi.app", "web.asgi.server")
 
 
 def _layer(module: str) -> int:
@@ -132,7 +133,9 @@ def test_every_extension_is_on_disk() -> None:
         "test",
         "web",
     ]
-    assert all((ROOT / extension.replace(".", "/")).is_dir() for extension in EXTENSIONS)
+    for extension in EXTENSIONS:
+        path = ROOT / extension.replace(".", "/")
+        assert path.is_dir() or path.with_suffix(".py").is_file()
 
 
 def test_extensions_use_only_public_exports_and_build_only_on_their_parents() -> None:
@@ -162,6 +165,9 @@ def test_default_install_and_core_extra_have_no_runtime_dependencies() -> None:
     extras = project["optional-dependencies"]
     assert set(extras) == {"core", "config", "app", "server", "web", "all", "docs", "test", "dev"}
     assert project["dependencies"] == extras["core"] == []
+    assert any(dep.startswith("httpx") for dep in extras["web"])
+    for name in ("app", "server", "config"):
+        assert not any(dep.startswith("httpx") for dep in extras[name])
 
 
 def test_importing_the_package_loads_nothing_but_the_core() -> None:

@@ -20,6 +20,14 @@ Version 1.1 introduced two breaking changes for code that drives the engine dire
 on a unit still in use now skips that unit instead of reclaiming the whole graph.
 See [What's New in 1.1](whats-new-1.1.md) for the new signatures and migration examples.
 
+### Check the return value of `enter()` when upgrading from 1.4.0 {#entry-result}
+
+`await enter(unit, phase)` now returns an [`Entry`](api-reference.md#entry). Calls that only
+wait for readiness can stay as they are. Remove any assertion that the result is `None`.
+Wrappers that forward the result should update their return annotation to `Entry`. To keep
+returning `None`, simply await the call without returning its result. `unit.init()`,
+`unit.start()` and `async with unit` retain their return values.
+
 ## The public API {#public-api}
 
 The stability promise covers:
@@ -43,7 +51,7 @@ It does **not** cover:
 ## Extensions {#extensions}
 
 `canary_framework.test`, `canary_framework.config` and `canary_framework.web` (with
-`web.asgi`, `web.asgi.app` and `web.asgi.server` under it) ship with the core
+`web.client`, `web.asgi`, `web.asgi.app` and `web.asgi.server` under it) ship with the core
 and share its version number, but are **provisional** for now: until each is declared stable,
 its API may change in a minor release, with every change recorded in the changelog. The
 stability promise above covers the core only.

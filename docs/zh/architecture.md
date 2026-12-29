@@ -68,6 +68,7 @@ lab: architecture
 | `core/meta/dep.py` | `Dep` 描述符 |
 | `core/meta/introspect.py` | 一次 MRO 遍历读出依赖与钩子，按类缓存 |
 | `core/flow/context.py` | 单次执行的登记、绑定、子执行与资源回收 |
+| `core/flow/entry.py` | 持续工作的声明、本轮执行结果与任务回收 |
 | `core/flow/scope.py` | `Scope`、每个单元在每个阶段上的状态、无参构造 |
 | `core/flow/graph.py` | 构建依赖图、检测环 |
 | `core/flow/invoke.py` | 调用一个钩子 |
@@ -83,8 +84,10 @@ lab: architecture
 |---|---|---|---|
 | `test/` | `running` 与 `unit` | `core` | 无 |
 | `config/` | `Settings` | `core` | pydantic-settings |
+| `web/` | 共享请求 ID 与预算头约定 | `core` | 无 |
+| `web/client.py` | [HTTP 客户端](extensions/client.md)与出站传播 | `core`、`web` | httpx |
 | `web/asgi/` | 协议层的 `Application`、`connection_context` 和 `dispatch` | `core` | 无 |
-| `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web.asgi` | pydantic、python-multipart |
+| `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web`、`web.asgi` | pydantic、python-multipart |
 | `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, wsproto |
 
 `web/asgi` 按协议的两侧分成两个子包。`app` 是应用一侧：应用单元自己就是一个 ASGI 应用，可以
@@ -176,6 +179,13 @@ WebSocket 在握手阶段绑定参数。两种作用域都覆盖接口中的收�
 一个单元能否离开、以及一个依赖能否开始。等待仍然用 future——依赖者等待依赖的进入结果，对
 同一个单元的第二次 `leave()` 等待第一次——但一个单元*处于什么状态*总是直接读它的状态，
 不靠拼凑推断。
+
+### 为什么结果属于一轮进入
+
+同一个单元可以停止再启动，`Track` 会被重置。若等待者在就绪后才回查它，并发的停机可能已经
+清空了记录。`enter()` 直接从这一轮的 future 取得 `Entry`，让所有等待者读到同一结果。
+普通钩子共享一个已完成的空结果。只有显式返回 `Running` 的钩子才交出持续工作。
+[就绪和结束](lifecycle.md#entry) 分别决定依赖者何时能启动、观察者何时得到任务结果。
 
 ## 两条规则
 

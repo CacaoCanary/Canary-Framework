@@ -14,7 +14,7 @@ from typing import Any, ClassVar
 
 import uvicorn
 
-from canary_framework.core import Canary, LifecycleError, deps_of, scope_of, start, stop
+from canary_framework.core import Canary, LifecycleError, Running, deps_of, scope_of, start, stop
 from canary_framework.web.asgi import Application, connection_context, dispatch
 
 #: 不能当作类参数传给 uvicorn 的选项：它们在这里另有归属。
@@ -151,7 +151,7 @@ class Server(Canary):
         return dispatch(routes)
 
     @start
-    async def _listen(self) -> None:
+    async def _listen(self) -> Running:
         app = self._application()
         # 自己绑定：交给 uvicorn 绑定的话，端口被占用时它直接 sys.exit，绕过失败回收。
         sock = self._socket = _bind(self.host, self.port)
@@ -175,6 +175,8 @@ class Server(Canary):
             serving.result()
             raise RuntimeError(f"{type(self).__name__}: the server exited while starting")
 
+        return Running(serving)
+
     @stop
     async def _close(self) -> None:
         server, serving, sock = self._uvicorn, self._serving, self._socket
@@ -185,7 +187,9 @@ class Server(Canary):
         try:
             if server is not None and serving is not None:
                 server.should_exit = True
-                await serving
+                # 已经结束的任务把错误交给本轮 Entry，避免停机再次覆盖原异常。
+                if not serving.done():
+                    await serving
         finally:
             # 等待在途请求时被取消，套接字也要关掉。
             if sock is not None:

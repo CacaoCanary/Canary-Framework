@@ -2,13 +2,14 @@
 
 Every public name of the core is exported from `canary_framework`, and this page lists them.
 The extensions document their own API: [Testing](extensions/test.md),
-[Configuration](extensions/config.md), [Web Application](extensions/app.md) and
-[Web Server](extensions/server.md).
+[Configuration](extensions/config.md), [Web Application](extensions/app.md),
+[Web Server](extensions/server.md) and [HTTP Client](extensions/client.md).
 
 ```python
 from canary_framework import (
     Canary, dep,                                  # declaration
     Context, Key,                                 # one execution
+    Running, Entry, entry_of,                     # ongoing work
     init, start, stop, Phase,                     # phases
     enter, leave, Scope, scope_of, deps_of,       # engine
     CanaryError, DeclarationError, ConstructionError,
@@ -20,9 +21,11 @@ from canary_framework import (
 
 | API | Meaning |
 |---|---|
-| `async with Context(unit) as ctx` | Register one execution on a running unit. Shutdown refuses new work and waits for existing executions. Omit the unit for an independent execution. |
+| `async with Context(unit, budget=None) as ctx` | Register one execution on a running unit. Shutdown refuses new work and waits for existing executions. Omit the unit for an independent execution. |
 | `Context.current()` | Innermost active execution or `None`. |
-| `ctx.child(owner=None)` | Create a child. Entry registers it and can hold another running unit. |
+| `ctx.child(owner=None, budget=None)` | Create a child. Entry registers it and can hold another running unit. |
+| `ctx.deadline` | Read-only event loop deadline. The budget is in seconds. Expiry does not cancel the task. |
+| `ctx.remaining()` / `ctx.expired()` | Seconds left, clamped to zero. Unbounded executions return `None` for deadline and remaining time and `False` for expiry. |
 | `key = Key[T]()` | Typed key compared by identity. |
 | `ctx.bind(key, value)` / `ctx.get(key)` | Write locally and read the nearest binding along the parent chain. A miss returns `None`. |
 | `await ctx.enter(manager)` | Borrow from a sync or async context manager. Release in reverse order in the same task. |
@@ -89,11 +92,11 @@ migrate = Phase("migrate", after=init, leave=rollback)
 
 ## Engine
 
-`Canary`'s methods are these two functions: `unit.init()` is `enter(unit, init)`,
-`unit.start()` is `enter(unit, start)`, and `unit.stop()` is `leave(unit, start)`. Call them
-directly for phases of your own.
+`unit.init()` and `unit.start()` call `enter(unit, init)` and `enter(unit, start)`
+respectively and still return `None`. `unit.stop()` calls `leave(unit, start)`. Call `enter`
+directly to obtain the handle for this round.
 
-### `async enter(unit, phase)`
+### `async enter(unit, phase) -> Entry`
 
 Enter `phase` across `unit`'s dependency graph: dependencies first, then the unit's own hooks.
 One unit runs one phase exactly once; independent units enter concurrently. The graph is
@@ -101,6 +104,18 @@ checked first — a cycle, or a unit that has not entered the predecessor phase,
 before any hook runs. A failure does not cancel other units; when `phase` has a `leave`, a unit
 that fails runs its leave hooks at once, and the call releases what it brought up before
 raising.
+
+### `Running(work)`, `Entry` and `entry_of(unit, phase=start)` {#entry}
+
+| API | Meaning |
+|---|---|
+| `return Running(work)` | After establishing readiness, an entry hook hands over a coroutine or a separate `asyncio.Task` on this loop. The engine schedules the coroutine or adopts the task. The phase must declare `leave`. |
+| `entry_of(unit, phase=start)` | Get the current ready entry. Raises `LifecycleError` before readiness or after leaving. A saved handle keeps its original result across restarts. |
+| `entry.done()` | All local work for this round has ended, including failure and cancellation. Immediately true without ongoing work. |
+| `await entry.wait()` | Wait for all local tasks, repeatedly if needed. Cancelling a waiter leaves the tasks alone. Returns `None` on success, raises a single failure directly or groups multiple failures. Cancellation without failure raises `asyncio.CancelledError`. |
+
+Waiting leaves resources in place. On exit, the engine includes task failures that `wait()`
+has yet to report alongside any leave hook errors. [Run the receiver example](lifecycle.md#entry).
 
 ### `async leave(unit, phase)`
 

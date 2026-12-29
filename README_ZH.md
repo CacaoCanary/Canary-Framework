@@ -96,6 +96,8 @@ postgresql://localhost/dev
   路径，正常结束与失败结束共用，重复调用幂等。停止的图可以再次启动，失败的进入可以重试。
 - **不靠 mock 的测试替身。** `scope_of(service).provide(Database, FakeDatabase())` 在整张图上
   替换一个依赖，替身走自己的生命周期。
+- **[就绪和结束](docs/zh/lifecycle.md#entry)。** `@start` 返回 `Running(work)` 后，依赖者可以启动。
+  用 `await entry_of(unit).wait()` 观察这轮工作的结束。
 - **默认并发。** 互不依赖的单元同时启动、同时停止，由依赖图调度。
 - **零依赖。** 有一条测试断言：`import canary_framework` 不会带入任何第三方包，也不会带入扩展包。
 
@@ -123,7 +125,7 @@ app = FastAPI(lifespan=lifespan)
 | `config` | [配置管理](https://cacaocanary.github.io/Canary-Framework/zh/extensions/config/) |
 | `app` | [ASGI 应用](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/)，含表单、文件上传和 OpenAPI |
 | `server` | [ASGI 服务器](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/)，含 WebSocket 支持 |
-| `web` | `app` + `server` |
+| `web` | `app` + `server` + 基于 HTTPX 的 [Client](docs/zh/extensions/client.md) |
 | `all` | 全部运行时功能，即 `config` + `web` |
 | `docs` | MkDocs 文档构建工具 |
 | `test` | pytest、异步测试、覆盖率和 Hypothesis |

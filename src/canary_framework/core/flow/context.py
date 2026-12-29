@@ -7,6 +7,7 @@ ContextVar 负责定位当前执行；复制上下文不会复制资源所有权
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from contextvars import ContextVar, Token
 from types import TracebackType
@@ -33,12 +34,15 @@ class Context:
     Context(unit) 在已启动的单元上登记一次使用。Context() 可用于没有单元的宿主。
     每个根独立；只有 child() 沿父链读绑定。子任务可以读取当前值，需要自己的
     资源和绑定时显式进入子上下文。退出时先等子执行，再逆序释放本层资源。
+    budget 以秒计，从进入开始，子执行只能收紧父执行的预算。到期不自动取消任务。
     """
 
     __slots__ = (
         "_bindings",
+        "_budget",
         "_children",
         "_closing",
+        "_deadline",
         "_owner",
         "_parent",
         "_resources",
@@ -47,7 +51,14 @@ class Context:
         "_users",
     )
 
-    def __init__(self, owner: object | None = None) -> None:
+    def __init__(self, owner: object | None = None, *, budget: float | None = None) -> None:
+        if budget is not None:
+            if isinstance(budget, bool) or not isinstance(budget, int | float):
+                raise TypeError("budget must be a number of seconds or None")
+            if budget < 0 or not math.isfinite(budget):
+                raise ValueError("budget must be finite and non-negative")
+        self._budget = budget
+        self._deadline: float | None = None
         self._owner = owner
         self._parent: Context | None = None
         self._task: asyncio.Task[Any] | None = None
@@ -66,12 +77,33 @@ class Context:
         ctx = _current.get()
         return ctx if ctx is not None and ctx._task is not None else None
 
-    def child(self, owner: object | None = None) -> Context:
-        """Inherit bindings and optionally use another running unit until exit."""
+    def child(self, owner: object | None = None, *, budget: float | None = None) -> Context:
+        """Inherit bindings and the deadline, optionally using another running unit."""
         self._check_open()
-        child = Context(owner)
+        child = Context(owner, budget=budget)
         child._parent = self
         return child
+
+    @property
+    def deadline(self) -> float | None:
+        """Absolute time on the entering loop's clock, suitable for asyncio.timeout_at()."""
+        if self._task is None:
+            raise LifecycleError("Context is not active")
+        return self._deadline
+
+    def remaining(self) -> float | None:
+        """Seconds left, clamped at zero, or None for an unbounded execution."""
+        task = self._task
+        if task is None:
+            raise LifecycleError("Context is not active")
+        if self._deadline is None:
+            return None
+        # 同步工作线程也能读预算，时钟始终取自进入时的事件循环。
+        return max(0.0, self._deadline - task.get_loop().time())
+
+    def expired(self) -> bool:
+        """Return whether the execution has used up its budget."""
+        return self.remaining() == 0.0
 
     def _check_open(self) -> None:
         if self._task is None or self._closing:
@@ -126,8 +158,14 @@ class Context:
         task = asyncio.current_task()
         if task is None:
             raise LifecycleError("a Context needs an asyncio task")
+        deadline = None
         if (parent := self._parent) is not None:
             parent._check_open()
+            deadline = parent._deadline
+        # 只在进入时合并一次。无本地预算时连读时钟也省去。
+        if self._budget is not None:
+            local = task.get_loop().time() + self._budget
+            deadline = local if deadline is None else min(deadline, local)
         if self._owner is not None:
             scope: Scope | None = getattr(self._owner, SCOPE, None)
             if scope is None:
@@ -144,6 +182,7 @@ class Context:
             if parent._children is None:
                 parent._children = Users()
             parent._children.count += 1
+        self._deadline = deadline
         self._task = task
         self._token = _current.set(self)
         return self

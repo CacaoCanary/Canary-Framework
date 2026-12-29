@@ -147,6 +147,9 @@ Configure timeouts on blocking drivers too, since cancelling the wait cannot sto
 
 ## Request IDs and completion events
 
+`canary_framework.web` and `canary_framework.web.asgi.app` export the same `request_id()`.
+The [HTTP client](client.md) can opt into forwarding this ID per service.
+
 HTTP requests and WebSocket connections have a correlation ID available through `request_id()`
 and `scope["canary.request_id"]`. Outside the monitored context `request_id()` returns `None`.
 Child tasks can read the inherited [execution context](../context.md) until it closes.

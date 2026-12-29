@@ -15,7 +15,7 @@ pip install "canary-framework[server]"
 
 ## When is the port available? {#port}
 
-Install the app, server and client with `pip install "canary-framework[web]" httpx`.
+Install the app, server and client with `pip install "canary-framework[web]"`.
 The server binds to loopback and lets the OS choose an available port with `port = 0`.
 The program sends one HTTP request over a real socket and shuts down.
 
@@ -250,7 +250,7 @@ with an HTTP response (see [Web application › WebSocket](app.md#websocket)), i
 "ASGI callable returned without completing handshake." error. Pass `ws=...` as a class
 parameter to choose another.
 
-## Canary owns the process
+## Canary owns the process {#process}
 
 The lifecycle is driven by Canary, so:
 
@@ -258,18 +258,45 @@ The lifecycle is driven by Canary, so:
 - there is no `--reload` or `--workers`. When you need them, do not use `Server`: hand the
   [application unit](app.md) to uvicorn directly.
 
-An entry point that responds to signals:
+Waiting only for a signal can leave the process alive after its listener exits. For example,
+with `limit_max_requests=1` the listener can return normally after its first request. This Unix
+entry point waits for a signal or [completion of this listener](../lifecycle.md#entry). Either
+event takes the application out of `async with`.
 
 ```python
+import asyncio
+import signal
+
+from canary_framework import entry_of
+
+
 async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    signals = (signal.SIGINT, signal.SIGTERM)
+    for sig in signals:
         loop.add_signal_handler(sig, stop.set)
-
-    async with Gateway():
-        await stop.wait()
+    try:
+        async with Gateway() as gateway:
+            listener = asyncio.create_task(entry_of(gateway).wait())
+            signal_received = asyncio.create_task(stop.wait())
+            try:
+                await asyncio.wait(
+                    {listener, signal_received}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if listener.done():
+                    await listener
+            finally:
+                listener.cancel()
+                signal_received.cancel()
+                await asyncio.gather(listener, signal_received, return_exceptions=True)
+    finally:
+        for sig in signals:
+            loop.remove_signal_handler(sig)
 ```
+
+The `listener` variable holds the observer. Cancelling it leaves the actual listener for
+the server's stop hook to close. A listener failure propagates through `await listener`.
 
 A `Server` need not be the root. A daemon that also opens an admin port is one more
 `dep(AdminServer)` on its root.

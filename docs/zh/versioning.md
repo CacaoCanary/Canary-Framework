@@ -18,6 +18,13 @@
 `enter()` 和 `leave()`。对仍被使用的单元调用 `stop()` 时，引擎会跳过该单元，不再回收整张图。
 签名变化和迁移示例见 [1.1 新特性](whats-new-1.1.md)。
 
+### 从 1.4.0 升级时检查 `enter()` 的返回值 {#entry-result}
+
+`await enter(unit, phase)` 现在返回 [`Entry`](api-reference.md#entry)。只等待就绪的调用可以保持原样。
+如果以前断言返回值为 `None`，删除这条断言即可。原样转发调用结果的包装函数应将返回类型改为
+`Entry`，或只写 `await enter(unit, phase)` 来保留自己的 `None` 返回值。
+`unit.init()`、`unit.start()` 和 `async with unit` 的返回值保持不变。
+
 ## 公开 API {#public-api}
 
 稳定性承诺覆盖：
@@ -39,7 +46,7 @@
 ## 扩展包 {#extensions}
 
 `canary_framework.test`、`canary_framework.config` 与 `canary_framework.web`（含它之下的
-`web.asgi`、`web.asgi.app`、`web.asgi.server`）和核心一起发布、
+`web.client`、`web.asgi`、`web.asgi.app`、`web.asgi.server`）和核心一起发布、
 共用一个版本号，但目前是**暂行**的：在各自被宣布稳定之前，它们的 API 可能在次版本中调整，
 每一项都记录在变更日志中。上面的稳定性承诺只覆盖核心。
 

@@ -19,7 +19,7 @@ the [testing helpers](extensions/test.md) `running()` and `unit()`.
     | `[config]` | Load [settings](extensions/config.md) from files and environment variables. |
     | `[app]` | Build an [ASGI application](extensions/app.md) with uploads and OpenAPI. |
     | `[server]` | Run an existing ASGI app with [Server](extensions/server.md). |
-    | `[web]` | Use `app` and `server` together. |
+    | `[web]` | Use `app`, `server` and the [HTTP client](extensions/client.md). |
     | `[all]` | Install every runtime feature, `web` plus `config`. |
     | `[docs]` | Build this documentation locally. |
     | `[test]` | Run core tests. |

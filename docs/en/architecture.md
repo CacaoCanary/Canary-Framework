@@ -75,6 +75,7 @@ that block the same event loop cannot overlap their waits. Read about
 | `core/meta/dep.py` | The `Dep` descriptor |
 | `core/meta/introspect.py` | One MRO walk reading dependencies and hooks, cached per class |
 | `core/flow/context.py` | Execution admission, bindings, children and cleanup |
+| `core/flow/entry.py` | Ongoing work, per-entry results and task cleanup |
 | `core/flow/scope.py` | `Scope`, each unit's state in each phase, no-argument construction |
 | `core/flow/graph.py` | Building the dependency graph and detecting cycles |
 | `core/flow/invoke.py` | Calling one hook |
@@ -90,8 +91,10 @@ that block the same event loop cannot overlap their waits. Read about
 |---|---|---|---|
 | `test/` | `running` and `unit` | `core` | none |
 | `config/` | `Settings` | `core` | pydantic-settings |
+| `web/` | Shared request ID and budget header conventions | `core` | none |
+| `web/client.py` | [HTTP client](extensions/client.md) and outbound propagation | `core`, `web` | httpx |
 | `web/asgi/` | `Application`, `connection_context` and `dispatch` | `core` | none |
-| `web/asgi/app/` | Application units, endpoint table and request handling | `core`, `web.asgi` | pydantic, python-multipart for multipart uploads |
+| `web/asgi/app/` | Application units, endpoint table and request handling | `core`, `web`, `web.asgi` | pydantic, python-multipart for multipart uploads |
 | `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn, wsproto |
 
 `web/asgi` is split along the two sides of the protocol. `app` is the application side: an
@@ -200,6 +203,14 @@ definition decides both when a unit may be left and whether a dependency may sta
 still uses futures — a dependent waits on the outcome of its dependency's entering, and a
 second `leave()` of the same unit waits on the first — but what a unit *is* is always read from
 its state, never pieced together.
+
+### Why the result belongs to one entry
+
+A unit can stop and restart. A concurrent stop can reset its `Track` before the waiter
+resumes. `enter()` reads the `Entry` from the future captured for that round, so all waiters
+see the same result. Ordinary hooks share an empty, completed result. Only hooks returning
+`Running` hand over ongoing work. [Readiness and completion](lifecycle.md#entry) determine
+when dependents can start and when observers receive the outcome, respectively.
 
 ## The two rules
 

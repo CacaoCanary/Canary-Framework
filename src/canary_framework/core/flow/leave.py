@@ -27,6 +27,7 @@ from time import perf_counter
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.context import check_wait
+from canary_framework.core.flow.graph import reachable
 from canary_framework.core.flow.invoke import invoke
 from canary_framework.core.flow.scope import IN_USE, Scope, State, scope_of
 from canary_framework.core.meta.introspect import hooks_of
@@ -50,8 +51,16 @@ async def leave(unit: object, phase: Phase) -> None:
     if key in scope.graph:
         if phase.name == start.name:
             check_wait(scope, key)
-        await _leave(scope, key, _Pass(phase, _left_with(scope, phase), errors))
+        left = _left_with(scope, phase)
+        # 先拒绝持续任务从内部等待自身停止，避免在回收半途才发现自等待。
+        for cls in reachable(scope, key):
+            for stage in left:
+                record = scope.tracks.get((cls, stage.name))
+                if record is not None and record.entry is not None:
+                    record.entry._check_caller()
+        await _leave(scope, key, _Pass(phase, left, errors))
     if errors:
+        errors = list({id(exc): exc for exc in errors}.values())
         raise ExceptionGroup(f"{len(errors)} error(s) while leaving {phase}", errors)
 
 
@@ -132,12 +141,22 @@ async def _leave(scope: Scope, cls: type, run: _Pass, *, failed: bool = False) -
                         result = "failed"
                 track.leave_result = result
         finally:
+            interrupted = None
+            for left in run.left:
+                record = scope.track(cls, left)
+                if record.entry is not None:
+                    interrupted = await record.entry._finish() or interrupted
+                    if failures := record.entry._unreported():
+                        run.errors.extend(failures)
+                        track.leave_result = "failed"
+                record.reset()
             if unit is not None:
                 track.leave_seconds = perf_counter() - started
                 if track.leave_result is None:
                     track.leave_result = "cancelled"
-            for left in run.left:
-                scope.track(cls, left).reset()
+            if interrupted is not None:
+                track.leave_result = "cancelled"
+                raise interrupted
         # 从这里起它不再使用自己的依赖
         await _each(scope, scope.graph.get(cls, ()), run)
     finally:

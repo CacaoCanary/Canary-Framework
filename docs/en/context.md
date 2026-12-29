@@ -112,3 +112,48 @@ streaming cursor in `request`. Error handlers get a fresh pair inheriting connec
 such as the request ID. Both WebSocket lifetimes cover the message loop.
 
 See [request injection](extensions/injection.md) and [observability](extensions/observability.md).
+
+## Execution budgets
+
+`budget` is a finite, non-negative duration in seconds starting on entry. An independent root
+is unbounded by default. A child inherits its parent's deadline and can only shorten it.
+Each level computes its deadline once on entry.
+
+<!-- verify -->
+```python title="budget.py"
+import asyncio
+
+from canary_framework import Context
+
+
+async def main():
+    async with Context(budget=5) as job:
+        async with job.child(budget=30) as step:
+            print("same deadline", step.deadline == job.deadline)
+        async with job.child(budget=0) as step:
+            await asyncio.sleep(0)
+            print("expired", step.expired(), step.remaining())
+        print("parent active", Context.current() is job)
+
+
+asyncio.run(main())
+```
+
+```text title="python budget.py"
+same deadline True
+expired True 0.0
+parent active True
+```
+
+Even with zero budget, the child completed its `await`. The core tracks time and the host
+decides when to cancel. To enforce a timeout, surround the work inside the execution so
+that its cleanup runs outside that timeout.
+
+```python
+async with Context(worker, budget=3) as job:
+    async with asyncio.timeout_at(job.deadline):
+        await worker.collect()
+```
+
+`deadline` uses the entering event loop's clock. It has only local meaning. Across services,
+send just the [remaining budget](extensions/client.md).

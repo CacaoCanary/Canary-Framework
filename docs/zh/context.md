@@ -105,3 +105,45 @@ pool closed
 只继承连接层的值，例如请求 ID。WebSocket 的两层都覆盖消息收发循环。
 
 详见[请求依赖注入](extensions/injection.md)和[可观测性](extensions/observability.md)。
+
+## 执行预算
+
+`budget` 是非负有限秒数，从进入执行时开始计算。独立根默认没有上限，子执行省略预算
+就沿用父截止时间。指定预算只能提前截止时间。每层只在进入时计算一次。
+
+<!-- verify -->
+```python title="budget.py"
+import asyncio
+
+from canary_framework import Context
+
+
+async def main():
+    async with Context(budget=5) as job:
+        async with job.child(budget=30) as step:
+            print("same deadline", step.deadline == job.deadline)
+        async with job.child(budget=0) as step:
+            await asyncio.sleep(0)
+            print("expired", step.expired(), step.remaining())
+        print("parent active", Context.current() is job)
+
+
+asyncio.run(main())
+```
+
+```text title="python budget.py"
+same deadline True
+expired True 0.0
+parent active True
+```
+
+即使预算为零，子执行仍然完成了 `await`。内核记录时间，宿主决定是否取消。需要强制超时时，
+把待限制的工作放在内层，给外层执行留出清理资源的机会。
+
+```python
+async with Context(worker, budget=3) as job:
+    async with asyncio.timeout_at(job.deadline):
+        await worker.collect()
+```
+
+`deadline` 使用进入时事件循环的时钟，只在本地有意义。跨服务只发送[剩余预算](extensions/client.md)。

@@ -92,6 +92,83 @@ LifecycleError: Config: @init has not run, call it before @start
 It names the first unit along the dependencies whose `@init` has not run, which need not be
 the one you called.
 
+## Readiness and completion {#entry}
+
+A receiver expects one message. A sender can post as soon as the inbox exists. If the start hook
+waits for that message, a sender that depends on the receiver never gets to start.
+
+Return `Running(self.receive())` once the inbox is ready. `enter()` returns an `Entry` for this
+round while the receiver keeps waiting. Look for the point where `closed` appears.
+
+<!-- verify -->
+```python title="entry.py"
+import asyncio
+
+from canary_framework import Canary, Running, enter, start, stop
+
+
+class Receiver(Canary):
+    @start
+    def open(self) -> Running:
+        self.inbox = asyncio.Queue()
+        return Running(self.receive())
+
+    async def receive(self) -> None:
+        print("received", await self.inbox.get())
+
+    @stop
+    def close(self) -> None:
+        print("closed")
+
+
+async def main():
+    receiver = Receiver()
+    await receiver.init()
+    entry = await enter(receiver, start)
+    try:
+        print("ready, done?", entry.done())
+        receiver.inbox.put_nowait("hello")
+        await entry.wait()
+        print("done?", entry.done())
+    finally:
+        await receiver.stop()
+
+
+asyncio.run(main())
+```
+
+```text title="python entry.py"
+ready, done? False
+received hello
+done? True
+closed
+```
+
+| Milestone | What happened |
+|---|---|
+| `await enter(receiver, start)` returns | The unit's entry hooks succeeded. Dependents may start. |
+| `await entry.wait()` returns | This round of local work completed successfully. The unit still holds its resources. |
+| `await receiver.stop()` returns | The receiver and any unused dependencies have released their resources. |
+
+A pool that simply opens connections in `@start` has an immediately completed entry. The pool
+remains usable. For ongoing work, finish the subscription or listener handshake before handing
+over a coroutine or an existing task. Only entry hooks with a matching leave phase can return `Running`.
+
+With `async with`, use `entry_of(receiver)` to get the same result. It covers this unit's own tasks.
+If the root simply declares `receiver = dep(Receiver)`, use `await entry_of(root.receiver).wait()`
+to observe the receiver. The [server entry point](extensions/server.md#process) waits for a
+signal or the listener to exit.
+
+**Who is affected when one task exits?** Several hooks on the same unit can return `Running`.
+Once any one ends, the unit's `start` phase stops admitting new contexts. Existing work can finish.
+`wait()` waits for all local tasks. A direct dependent still starting checks again after its hooks
+and rolls back if that work ended. The host chooses how already started dependents respond.
+
+**How does shutdown work?** The unit waits for active contexts to drain. Leave hooks can request
+a graceful shutdown and wait for acknowledgement. The core then cancels and joins any remaining
+tasks before releasing dependencies. Use a separate `Context(receiver)` per message. Holding one
+for the listener's whole lifetime can leave the stop hook waiting on the listener itself.
+
 ## Stopping
 
 A unit holds what `@start` acquired from the moment its `@start` **begins**, not when it

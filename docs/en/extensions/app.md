@@ -10,7 +10,7 @@ application side of the ASGI protocol and uses Pydantic and python-multipart.
 
 ```bash
 pip install "canary-framework[app]"        # the application only
-pip install "canary-framework[web]"        # the application + this framework's server unit
+pip install "canary-framework[web]"        # application, server and HTTP client
 ```
 
 Use `dep()` for application units and [`Inject`](injection.md) for resources owned by one request

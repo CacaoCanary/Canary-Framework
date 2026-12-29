@@ -17,7 +17,7 @@ pip install canary-framework
     | `[config]` | 从环境变量和配置文件读取[设置](extensions/config.md)。 |
     | `[app]` | 编写 [ASGI 应用](extensions/app.md)，包含表单上传和 OpenAPI。 |
     | `[server]` | 用 [Server](extensions/server.md) 运行已有 ASGI 应用。 |
-    | `[web]` | 同时使用 `app` 和 `server`。 |
+    | `[web]` | 使用 `app`、`server` 和 [HTTP 客户端](extensions/client.md)。 |
     | `[all]` | 安装全部运行时功能，即 `web` 加 `config`。 |
     | `[docs]` | 在本地构建文档。 |
     | `[test]` | 运行核心测试。 |

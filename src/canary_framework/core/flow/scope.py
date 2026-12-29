@@ -13,8 +13,9 @@ from asyncio import Future
 from dataclasses import dataclass
 
 from canary_framework.core.errors import ConstructionError, LifecycleError
+from canary_framework.core.flow.entry import Entry
 from canary_framework.core.meta.dep import SCOPE
-from canary_framework.core.meta.phase import Phase
+from canary_framework.core.meta.phase import Phase, start
 
 
 class State(enum.Enum):
@@ -73,7 +74,9 @@ class Track:
     #: 进入钩子开始后的单元本身；离开钩子运行时取走。不为 ``None`` 即持有该阶段获取的东西。
     unit: object | None = None
     #: 本次进入的结果，依赖者等待它：成功、失败或取消。
-    outcome: Future[None] | None = None
+    outcome: Future[Entry] | None = None
+    #: 第一份持续工作交给引擎时才创建。进入尚未完成就失败时，回滚也能找到它。
+    entry: Entry | None = None
     #: 进行中的一次离开（含递归尝试依赖），同时离开同一个单元时后到者等待它。
     leaving: Future[None] | None = None
 
@@ -87,7 +90,11 @@ class Track:
     @property
     def accepting(self) -> bool:
         """The phase is fully entered, and no leave has claimed it."""
-        return self.state is State.ENTERED and self.leaving is None
+        return (
+            self.state is State.ENTERED
+            and self.leaving is None
+            and (self.entry is None or self.entry._active())
+        )
 
     @property
     def draining(self) -> bool:
@@ -102,6 +109,7 @@ class Track:
         self.state = State.IDLE
         self.unit = None
         self.outcome = None
+        self.entry = None
 
 
 class Scope:
@@ -228,6 +236,20 @@ def scope_of(unit: object) -> Scope:
         scope = Scope()
         scope.adopt(unit)
     return scope
+
+
+def entry_of(unit: object, phase: Phase = start) -> Entry:
+    """Return the current ready entry of *unit*, defaulting to the start phase.
+
+    取得已进入的这一轮。跨越离开或重启时，保留返回的句柄即可继续观察原来那一轮。
+    """
+    scope: Scope | None = getattr(unit, SCOPE, None)
+    if scope is not None:
+        track = scope.tracks.get((scope.key_of(unit), phase.name))
+        if track is not None and track.state is State.ENTERED and track.unit is unit:
+            assert track.outcome is not None
+            return track.outcome.result()
+    raise LifecycleError(f"{type(unit).__name__} has no ready entry for {phase}")
 
 
 def _construct(cls: type) -> object:

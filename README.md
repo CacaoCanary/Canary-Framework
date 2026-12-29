@@ -101,6 +101,8 @@ line: `Phase("migrate", after=init)`.
   graph starts again; a failed enter can be retried.
 - **Test doubles without mocks.** `scope_of(service).provide(Database, FakeDatabase())` swaps a
   dependency across the whole graph, and the double runs its own lifecycle.
+- **[Readiness and completion](docs/en/lifecycle.md#entry).** A start hook can return
+  `Running(work)` to let dependents start. Observe completion with `await entry_of(unit).wait()`.
 - **Concurrent by default.** Independent units start together and stop together, scheduled by
   the dependency graph.
 - **Zero dependencies.** A test asserts that `import canary_framework` loads no third-party
@@ -130,7 +132,7 @@ Choose an extra with `pip install "canary-framework[web]"` or combine extras as 
 | `config` | [Configuration](https://cacaocanary.github.io/Canary-Framework/extensions/config/) |
 | `app` | [ASGI application](https://cacaocanary.github.io/Canary-Framework/extensions/app/), including forms, uploads and OpenAPI |
 | `server` | [ASGI server](https://cacaocanary.github.io/Canary-Framework/extensions/server/) with WebSocket support |
-| `web` | `app` + `server` |
+| `web` | `app` + `server` + HTTPX-based [Client](docs/en/extensions/client.md) |
 | `all` | All runtime features, combining `config` and `web` |
 | `docs` | MkDocs documentation tools |
 | `test` | pytest, async testing, coverage and Hypothesis |

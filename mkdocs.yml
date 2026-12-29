@@ -92,6 +92,7 @@ plugins:
             OpenAPI: OpenAPI
             Observability: 可观测性
             Web Server: Web 服务器
+            HTTP Client: HTTP 客户端
             Reference: 参考
             API Reference: API 参考
             Architecture: 架构
@@ -145,6 +146,7 @@ nav:
       - OpenAPI: extensions/openapi.md
       - Observability: extensions/observability.md
       - Web Server: extensions/server.md
+      - HTTP Client: extensions/client.md
   - Reference:
       - API Reference: api-reference.md
       - Architecture: architecture.md

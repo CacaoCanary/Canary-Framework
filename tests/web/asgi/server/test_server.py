@@ -11,7 +11,7 @@ import httpx
 import pytest
 import uvicorn
 
-from canary_framework import Canary, LifecycleError, dep, init, start, stop
+from canary_framework import Canary, LifecycleError, dep, entry_of, init, start, stop
 from canary_framework.test import running
 from canary_framework.web.asgi.server import Server
 
@@ -293,3 +293,58 @@ async def test_plain_asgi_has_an_isolated_execution_until_the_response_finishes(
         for index in range(2):
             assert (await client.get(_url(server, f"/{index}"))).status_code == 200
     assert completed == ["/0", "/1"]
+
+
+async def test_server_exit_during_registration_rolls_back_the_dependent() -> None:
+    class Once(Hello, limit_max_requests=1): ...
+
+    class Registration(Canary):
+        server = dep(Once)
+
+        @start
+        async def register(self) -> None:
+            entry = entry_of(self.server)
+            assert not entry.done()
+            async with httpx.AsyncClient(trust_env=False) as client:
+                assert (await client.get(_url(self.server))).status_code == 200
+            await asyncio.wait_for(entry.wait(), 3)
+            events.append("published")
+
+        @stop
+        def withdraw(self) -> None:
+            events.append("withdrawn")
+
+    with pytest.raises(LifecycleError, match="ended during startup"):
+        async with Registration():
+            pytest.fail("the listener already exited")
+    assert events == ["db start", "listening", "published", "withdrawn", "db stop"]
+
+
+@pytest.mark.parametrize("observe", [True, False])
+async def test_failed_listener_is_reported_once(
+    monkeypatch: pytest.MonkeyPatch, observe: bool
+) -> None:
+    failure = ValueError("lost listener")
+    trigger = asyncio.Event()
+
+    async def crash(self: Any, sockets: object = None) -> None:
+        self.ready.set()
+        await trigger.wait()
+        raise failure
+
+    monkeypatch.setattr(uvicorn.Server, "serve", crash)
+    with pytest.raises(ValueError if observe else ExceptionGroup) as raised:
+        async with Hello() as server:
+            trigger.set()
+            if observe:
+                await entry_of(server).wait()
+            else:
+                assert server._serving is not None
+                await asyncio.wait([server._serving])
+    if observe:
+        assert raised.value is failure
+    else:
+        assert isinstance(raised.value, ExceptionGroup)
+        assert raised.value.exceptions == (failure,)
+    assert server.port == 0
+    assert events == ["db start", "listening", "db stop"]

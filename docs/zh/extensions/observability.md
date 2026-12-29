@@ -142,6 +142,9 @@ asyncio.run(main())
 
 ## 请求标识和完成事件
 
+`canary_framework.web` 和 `canary_framework.web.asgi.app` 导出同一个 `request_id()`。
+[HTTP 客户端](client.md)可以按目标服务选择是否转发这个标识。
+
 HTTP 请求与 WebSocket 连接都可以通过 `request_id()` 和 `scope["canary.request_id"]`
 取到关联标识。请求上下文之外 `request_id()` 返回 `None`。
 派生任务可以读取继承的[执行上下文](../context.md)，该执行结束后再读取只会得到 `None`。

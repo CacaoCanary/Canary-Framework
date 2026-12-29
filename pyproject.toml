@@ -56,7 +56,7 @@ config = ["pydantic-settings>=2.15"]
 app = ["pydantic>=2.7", "python-multipart>=0.0.20"]
 # uvicorn 本身不带 WebSocket 实现；不装的话握手被拒，只留一条警告。服务器单元默认用 wsproto。
 server = ["uvicorn>=0.52", "wsproto>=1.2"]
-web = ["canary-framework[app,server]"]
+web = ["canary-framework[app,server]", "httpx>=0.28"]
 # 全部运行时功能。文档、测试和开发工具按需安装。
 all = ["canary-framework[config,web]"]
 docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.5", "mkdocs-static-i18n>=1.3"]
@@ -69,7 +69,6 @@ test = [
 ]
 dev = [
     "canary-framework[all,test]",
-    "httpx>=0.28",
     # 测试里的 WebSocket 客户端
     "websockets>=13",
     # 只用来测"服务器单元能服务别的框架的应用"

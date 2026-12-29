@@ -23,7 +23,9 @@ type Application = Callable[
 ]
 
 
-def connection_context(scope: _Message, owner: object | None = None) -> Context:
+def connection_context(
+    scope: _Message, owner: object | None = None, *, budget: float | None = None
+) -> Context:
     """Continue this connection across ASGI layers, isolating unrelated calls.
 
     进程内客户端可能直接在另一个请求的任务中调用应用。只有同一条连接显式传下来的
@@ -31,9 +33,9 @@ def connection_context(scope: _Message, owner: object | None = None) -> Context:
     """
     parent = Context.current()
     ctx = (
-        parent.child(owner)
+        parent.child(owner, budget=budget)
         if scope.get("canary.context") is parent and parent is not None
-        else Context(owner)
+        else Context(owner, budget=budget)
     )
     scope["canary.context"] = ctx
     return ctx

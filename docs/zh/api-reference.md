@@ -2,12 +2,13 @@
 
 核心的全部公开名字都从 `canary_framework` 导出，本页列的就是它们。扩展包的 API 在各自的页面：
 [测试](extensions/test.md)、[配置](extensions/config.md)、[Web 应用](extensions/app.md)、
-[Web 服务器](extensions/server.md)。
+[Web 服务器](extensions/server.md)和 [HTTP 客户端](extensions/client.md)。
 
 ```python
 from canary_framework import (
     Canary, dep,                                  # 声明
     Context, Key,                                 # 单次执行
+    Running, Entry, entry_of,                     # 持续工作
     init, start, stop, Phase,                     # 阶段
     enter, leave, Scope, scope_of, deps_of,       # 引擎
     CanaryError, DeclarationError, ConstructionError,
@@ -19,9 +20,11 @@ from canary_framework import (
 
 | API | 语义 |
 |---|---|
-| `async with Context(unit) as ctx` | 在已启动单元上登记一次执行。停机拒绝新执行，等待已有执行退出。省略单元时创建独立执行。 |
+| `async with Context(unit, budget=None) as ctx` | 在已启动单元上登记一次执行。停机拒绝新执行，等待已有执行退出。省略单元时创建独立执行。 |
 | `Context.current()` | 最内层有效执行，或 `None`。 |
-| `ctx.child(owner=None)` | 创建子执行，进入时才登记。可附加另一个已启动单元。 |
+| `ctx.child(owner=None, budget=None)` | 创建子执行，进入时才登记。可附加另一个已启动单元。 |
+| `ctx.deadline` | 只读的事件循环截止时间。预算以秒计，到期不会自动取消。 |
+| `ctx.remaining()` / `ctx.expired()` | 剩余秒数最低为零。无上限时截止时间和余量都是 `None`，到期检查返回 `False`。 |
 | `key = Key[T]()` | 按对象身份区分的类型化键。 |
 | `ctx.bind(key, value)` / `ctx.get(key)` | 本层写入，沿父链就近读取。缺失时返回 `None`。 |
 | `await ctx.enter(manager)` | 借用同步或异步上下文管理器的值。退出时同任务逆序释放。 |
@@ -87,15 +90,27 @@ migrate = Phase("migrate", after=init, leave=rollback)
 
 ## 引擎
 
-`Canary` 的方法就是这两个函数：`unit.init()` 即 `enter(unit, init)`，`unit.start()` 即
-`enter(unit, start)`，`unit.stop()` 即 `leave(unit, start)`。自定义阶段直接调用它们。
+`unit.init()`、`unit.start()` 分别调用 `enter(unit, init)` 和 `enter(unit, start)`，
+仍返回 `None`。`unit.stop()` 调用 `leave(unit, start)`。直接调用 `enter` 可以取得本轮的执行句柄。
 
-### `async enter(unit, phase)`
+### `async enter(unit, phase) -> Entry`
 
 在 `unit` 的依赖图上进入 `phase`：先依赖，再运行自身的钩子。同一个单元的同一个阶段只运行
 一次；互不依赖的单元同时进入。依赖图先被检查——环、或尚未进入前驱阶段的单元，都在任何
 钩子运行之前报告。一个失败不会取消其他单元；`phase` 声明了 `leave` 时，失败的单元立即运行
 离开钩子，这次调用在释放它启动的一切之后才抛出。
+
+### `Running(work)`、`Entry` 和 `entry_of(unit, phase=start)` {#entry}
+
+| API | 含义 |
+|---|---|
+| `return Running(work)` | 进入钩子完成就绪条件后交出协程或当前事件循环上的独立 `asyncio.Task`。协程由内核启动，已有任务直接移交。阶段须声明 `leave`。 |
+| `entry_of(unit, phase=start)` | 取当前已进入阶段的句柄。未就绪或已经离开时抛出 `LifecycleError`。可保留旧句柄跨重启读取。 |
+| `entry.done()` | 本单元这一轮的全部持续工作已结束，包括失败和取消。没有持续工作时直接为 `True`。 |
+| `await entry.wait()` | 等所有本地任务，可重复等待。取消等待者不会取消任务。正常结束返回 `None`，单个错误原样抛出，多个错误合并为异常组。只有取消而无失败时抛出 `asyncio.CancelledError`。 |
+
+等待不触发回收。离开时，内核将尚未由 `wait()` 报告的任务错误与离开钩子的错误一并抛出。
+[查看可运行的接收器示例](lifecycle.md#entry)。
 
 ### `async leave(unit, phase)`
 

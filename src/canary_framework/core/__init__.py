@@ -32,8 +32,9 @@ from canary_framework.core.errors import (
 )
 from canary_framework.core.flow.context import Context, Key
 from canary_framework.core.flow.enter import enter
+from canary_framework.core.flow.entry import Entry, Running
 from canary_framework.core.flow.leave import leave
-from canary_framework.core.flow.scope import Scope, scope_of
+from canary_framework.core.flow.scope import Scope, entry_of, scope_of
 from canary_framework.core.meta.introspect import deps_of
 from canary_framework.core.meta.phase import Phase, init, start, stop
 
@@ -44,13 +45,16 @@ __all__ = [
     "ConstructionError",
     "Context",
     "DeclarationError",
+    "Entry",
     "Key",
     "LifecycleError",
     "Phase",
+    "Running",
     "Scope",
     "dep",
     "deps_of",
     "enter",
+    "entry_of",
     "init",
     "leave",
     "scope_of",

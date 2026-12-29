@@ -3,6 +3,7 @@
 用同一套解释器、依赖和脚本分别测量两版源码。例子::
 
     PYTHONPATH=src python benchmarks/context.py
+    PYTHONPATH=src python benchmarks/context.py --client
     PYTHONPATH=../baseline/src python benchmarks/context.py --web
 
 每项预热一轮，取五轮中位数。建图、启动和关闭都在计时之外。
@@ -90,10 +91,57 @@ async def web() -> None:
         await measure("external Monitor", request(monitor.wrap(app)))
 
 
+async def outbound() -> None:
+    """Compare native requests with managed requests using the same in-memory peer."""
+    import httpx
+
+    from canary_framework import Context
+    from canary_framework.web import REQUEST_ID
+    from canary_framework.web.client import Client
+
+    async def peer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"hello")
+
+    def pool() -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url="https://api.test", transport=httpx.MockTransport(peer))
+
+    class Service(Client):
+        def build(self) -> httpx.AsyncClient:
+            return pool()
+
+    class Forwarding(Service):
+        forward_request_id = True
+        forward_budget = True
+
+    async with pool() as native, Service() as api, Forwarding() as downstream:
+
+        async def raw() -> None:
+            await native.get("/")
+
+        async def managed() -> None:
+            await api.http.get("/")
+
+        async def forward() -> None:
+            await downstream.http.get("/")
+
+        async with Context(api):
+            await measure("HTTPX", raw, count=3000)
+            await measure("Client", managed, count=3000)
+        async with Context(downstream, budget=300) as job:
+            job.bind(REQUEST_ID, "id")
+            await measure("Client / ID + budget", forward, count=3000)
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--web", action="store_true", help="only measure ASGI calls")
-    if not parser.parse_args().web:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--web", action="store_true", help="only measure ASGI calls")
+    group.add_argument("--client", action="store_true", help="only measure outbound calls")
+    args = parser.parse_args()
+    if args.client:
+        await outbound()
+        return
+    if not args.web:
         for size in (1, 100, 1000):
             await admission(size)
     await web()
