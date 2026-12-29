@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
+from time import perf_counter
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.graph import closure, include
@@ -69,6 +70,8 @@ async def _run(scope: Scope, phase: Phase, nodes: list[type]) -> None:
         track = scope.track(cls, phase)
         if track.state is State.IDLE:
             track.state = State.ENTERING
+            track.enter_result = track.leave_result = None
+            track.enter_seconds = track.leave_seconds = None
             track.outcome = loop.create_future()
             track.outcome.add_done_callback(_settled)
             claimed.append(cls)
@@ -115,18 +118,24 @@ async def _step(
     track = scope.track(cls, phase)
     outcome = track.outcome
     assert outcome is not None
+    started = None
     try:
         if waits:
             await asyncio.wait(waits)  # 不取依赖的异常，也不会连带取消依赖
         for dependency in waits:
             if not _succeeded(dependency):
                 raise _cause_of(dependency, cls)
+        started = perf_counter()
         track.unit = scope.instance(cls)
         for hook in hooks_of(track.unit, phase):
             await invoke(hook)
     except BaseException as exc:
         track.state = State.FAILED
+        if started is not None:
+            track.enter_seconds = perf_counter() - started
+        track.enter_result = "failed" if started is not None else "blocked"
         if isinstance(exc, asyncio.CancelledError):
+            track.enter_result = "cancelled"
             outcome.cancel()
         else:
             outcome.set_exception(exc)
@@ -135,6 +144,8 @@ async def _step(
             leave_errors.append(error)
         raise
     else:
+        track.enter_result = "ok"
+        track.enter_seconds = perf_counter() - started
         track.state = State.ENTERED
         outcome.set_result(None)
 

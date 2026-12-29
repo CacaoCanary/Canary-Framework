@@ -53,6 +53,13 @@ class Track:
     #: 进行中的一次离开（含递归尝试依赖），同时离开同一个单元时后到者等待它。
     leaving: Future[None] | None = None
 
+    # 保留本轮进入和离开结果，只计本单元（不含等待依赖），回滚后仍可诊断。
+    # 不留异常和 traceback，避免长期持有已经释放的资源。
+    enter_result: str | None = None
+    enter_seconds: float | None = None
+    leave_result: str | None = None
+    leave_seconds: float | None = None
+
     def reset(self) -> None:
         """Return to idle. A leave still carrying on to the dependencies stays recorded.
 

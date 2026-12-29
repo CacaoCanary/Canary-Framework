@@ -1,0 +1,128 @@
+# Observability
+
+`Monitor` is a unit. Declare it as a dependency of both the application and the management server
+to share metrics and the dependency graph. It ships with `canary-framework[app]`. The example
+also uses [Server](server.md), available with `canary-framework[web]`.
+
+## Separate application and management ports
+
+`wrap` observes requests. To expose probes and metrics, explicitly serve `management()` on
+another ASGI server. This example exposes management endpoints on `127.0.0.1:9090` only and
+serves application traffic on port `8000`.
+
+```python
+import asyncio
+
+from canary_framework import Canary, dep, init, start, stop
+from canary_framework.web.asgi.app import App, get
+from canary_framework.web.asgi.app.observability import Monitor, request_id
+from canary_framework.web.asgi.server import Server
+
+
+class Api(App):
+    monitor = dep(Monitor)
+
+    @init
+    def instrument(self) -> None:
+        self.app = self.monitor.wrap(self.app)
+
+    @get("/books/{book_id}")
+    async def book(self, book_id: int) -> dict[str, object]:
+        return {"book_id": book_id, "request_id": request_id()}
+
+
+class Public(Server):
+    api = dep(Api)
+
+
+class Admin(Server):
+    monitor = dep(Monitor)
+    host = "127.0.0.1"
+    port = 9090
+
+    @init
+    def expose(self) -> None:
+        self.app = self.monitor.management()
+
+
+class Process(Canary):
+    public = dep(Public)
+    admin = dep(Admin)
+    monitor = dep(Monitor)
+
+    @init
+    @stop
+    def drain(self) -> None:
+        self.monitor.set_ready(False)
+
+    @start
+    def ready(self) -> None:
+        self.monitor.set_ready(True)
+
+
+async def main() -> None:
+    async with Process():
+        await asyncio.Event().wait()
+
+
+asyncio.run(main())
+```
+
+Here the root controls readiness so that both ports must start listening first. To drain traffic,
+call `monitor.set_ready(False)`, wait for upstream traffic to stop, then shut down. The switch
+only affects readiness. The application decides whether to accept new work. The setting persists
+across restarts.
+
+| GET or HEAD | Behaviour |
+|---|---|
+| `/health/live` | 200 when the management port can answer |
+| `/health/ready` | 200 while Monitor is running, accepts traffic and all checks pass, otherwise 503 |
+| `/metrics` | Prometheus text exposition |
+| `/management/units` | Only with `management(graph=True)`. Unit graph, phase states and timings |
+| `/management/graph` | Only with `management(graph=True)`. Unit IDs, class names and dependency IDs |
+
+Management endpoints have no built-in authentication. Bind them to an internal address and
+restrict access at the management ingress. Metrics can expose route templates. The graph includes
+class and phase names.
+
+## Readiness checks
+
+Call `self.monitor.add_check(self.db.ping)` once in `@init` to register a zero-argument check.
+Each readiness probe runs all checks concurrently. Ordinary functions use the thread pool,
+coroutines run on the event loop. Every check must return `True`. A timeout or exception yields
+only `{"ready": false}`. The shared timeout `monitor.check_timeout` defaults to one second.
+Configure timeouts on blocking drivers too, since cancelling the wait cannot stop a running thread.
+
+## Request IDs and completion events
+
+HTTP requests and WebSocket connections have a correlation ID available through `request_id()`
+and `scope["canary.request_id"]`. Outside the monitored context `request_id()` returns `None`.
+Child tasks inherit the context at creation. A single `X-Request-ID` matching
+`[A-Za-z0-9._:-]{1,128}` is reused. All other requests get a generated ID. Use the ID only for
+correlation. HTTP responses and WebSocket handshakes supporting custom headers include the ID.
+
+Register `self.monitor.observe(queue.put_nowait)` in `@init` to forward immutable `RequestEvent`
+objects to a log or tracing exporter. Listeners are synchronous and should return promptly. A
+listener exception is logged and other listeners still run. Events include these fields.
+
+- `request_id`, `protocol`, `method` and `route`. The route template comes from `scope["canary.route"]`.
+- `status` and `close_code` hold the HTTP or handshake status and WebSocket close code, or `None` if unknown.
+- `started_at` is a Unix timestamp. `duration_seconds` measures the entire ASGI call on a monotonic clock, including streaming and cleanup.
+- `outcome` is one of `ok`, `rejected`, `error`, `disconnected` and `cancelled`.
+
+## Metrics and snapshots
+
+`monitor.metrics()` returns the same text as the management endpoint. The in-flight gauge
+`canary_requests_in_flight` and server error counter `canary_request_errors_total` are grouped by
+protocol. `canary_requests_total` and `canary_request_duration_seconds` (`_count` and `_sum`) are
+grouped by protocol, method, route template, status and outcome. A missing status is recorded as
+0 and unmatched routes use `<unmatched>`. Each Monitor retains up to `max_series` combinations
+(1024 by default). Further combinations share one `<overflow>` bucket per protocol. Totals live
+for the scope's lifetime. Each worker process has independent metrics.
+
+`monitor.snapshot()` lists units in dependency order. IDs distinguish units with identical class
+names. Each phase includes the current `state`, latest `enter_result`, `leave_result` and their
+`enter_seconds` and `leave_seconds`. Timings measure the unit's own construction and hooks,
+excluding waits for dependencies. Results survive rollback and reset at the next entry. Values
+are `ok`, `failed`, `blocked` (dependency failure) or `cancelled`. Fields without a measurement are
+`None`.
