@@ -40,6 +40,7 @@ LAYERS = {
     "web.asgi.app.forms": 9,
     "web.asgi.app.http": 9,
     "web.asgi.app.routes": 10,
+    "web.asgi.app.params": 10,
     "web.asgi.app.websocket": 10,
     "web.asgi.app.observability": 10,
     "web.asgi.app.binding": 11,
@@ -47,7 +48,7 @@ LAYERS = {
     "web.asgi.app.router": 12,
     "web.asgi.app.app": 13,
     "web.asgi.app.openapi": 14,
-    "web.asgi.app": 14,
+    "web.asgi.app": 15,
 }
 
 #: 扩展包。带点的是子包：它可以依赖自己的各级父包，除此之外扩展包之间互不依赖。

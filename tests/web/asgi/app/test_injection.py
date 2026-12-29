@@ -240,10 +240,10 @@ async def test_send_failure_never_attempts_a_second_response() -> None:
             raise OSError("disconnect")
 
     async with Operation() as app:
-        with pytest.raises(OSError, match="disconnect"):
-            await app(scope, _never, send)
+        # ASGI send 的 OSError 会转换为 ClientDisconnect，回收后安静结束。
+        await app(scope, _never, send)
         assert messages == ["http.response.start", "http.response.body"]
-        assert app.session.events[-3:] == ["exit", "OSError", "close"]
+        assert app.session.events[-3:] == ["exit", "ClientDisconnect", "close"]
 
 
 @asynccontextmanager

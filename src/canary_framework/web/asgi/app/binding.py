@@ -16,8 +16,9 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
-from canary_framework.web.asgi.app.http import HTTPError, Request, Response
+from canary_framework.web.asgi.app.http import HTTPError, Request, Response, UploadFile
 from canary_framework.web.asgi.app.injection import Inject, Lifetime, provide, run_sync
+from canary_framework.web.asgi.app.params import split_source
 from canary_framework.web.asgi.app.routes import WEBSOCKET, Route
 from canary_framework.web.asgi.app.websocket import WebSocket
 
@@ -32,6 +33,7 @@ class Param:
     接口的一个形参：值从哪里来、按什么类型校验。
 
     :ivar name: 形参名。
+    :ivar alias: 外部参数名，默认与形参名一致。
     :ivar source: ``"path"``、``"query"``、``"body"``、``"request"``（请求对象本身）或
         ``"websocket"``（连接本身）、``"inject"``（提供者）。
     :ivar inputs: 注入参数的提供者所需的形参，普通参数为空元组。
@@ -44,6 +46,7 @@ class Param:
         "_provider",
         "_raw",
         "_validate",
+        "alias",
         "annotation",
         "default",
         "name",
@@ -58,9 +61,12 @@ class Param:
         default: Any,
         where: str,
         provider: _Provider | None = None,
+        *,
+        alias: str | None = None,
     ) -> None:
         self.name = name
         self.source = source
+        self.alias = alias or name
         self.annotation = annotation
         self.default = default
         self._provider = provider
@@ -69,6 +75,10 @@ class Param:
         inner = _unwrap(_base(annotation))
         self._many = typing.get_origin(inner) in _MANY or inner in _MANY
         self._raw = source == "body" and inner is bytes
+        if source == "file":
+            if inner is not UploadFile and inner != list[UploadFile]:
+                raise DeclarationError(f"{where}: {name} expects UploadFile or list[UploadFile]")
+            return
         try:
             adapter = TypeAdapter(annotation)
         except Exception as exc:
@@ -132,6 +142,7 @@ class Endpoint:
         "_awaits",
         "_dump",
         "_providers",
+        "_validate_response",
         "call",
         "method",
         "name",
@@ -160,7 +171,18 @@ class Endpoint:
             raise DeclarationError(f"{where}: no parameter for the path parameter {unbound[0]!r}")
         self._providers = tuple(plan.providers.values())
         self.returns = hints.get("return", Any)
-        self._dump = _dumper(self.returns)
+        self._validate_response: Callable[[Any], Any] | None = None
+        if route.validate_response:
+            if self.returns is Any or self.returns is Response:
+                raise DeclarationError(f"{where}: validate_response needs a response annotation")
+            try:
+                adapter = TypeAdapter(self.returns)
+            except Exception as exc:
+                raise DeclarationError(f"{where}: cannot validate return annotation") from exc
+            self._validate_response = adapter.validate_python
+            self._dump: Callable[[Any], bytes] = adapter.dump_json
+        else:
+            self._dump = _dumper(self.returns)
 
     def __repr__(self) -> str:
         return f"<Endpoint {self.method} {self.path} -> {self.name}>"
@@ -177,6 +199,8 @@ class Endpoint:
             result = await self.call(**arguments)
         else:
             result = await run_sync(self.call, **arguments)
+        if self._validate_response is not None and not isinstance(result, Response):
+            result = self._validate_response(result)
         return respond(result, self.status, self._dump)
 
     async def serve(self, socket: WebSocket) -> None:
@@ -226,6 +250,7 @@ class _Plan:
         self.path_names = path_names
         self.owner = owner
         self.bound: set[str] = set()
+        self._body: str | None = None
         self.providers: dict[int, _Provider] = {}
         self._active: set[int] = set()
 
@@ -248,6 +273,10 @@ class _Plan:
                 raise DeclarationError(f"{where}: {name} cannot be bound from a request")
             annotation = hints.get(name, Any if name == "body" else str)
             markers = [m for m in getattr(annotation, "__metadata__", ()) if isinstance(m, Inject)]
+            annotation, explicit = split_source(annotation, f"{where}.{name}")
+            base = _base(annotation)
+            if explicit and (markers or base is Request or base is WebSocket):
+                raise DeclarationError(f"{where}: conflicting sources for {name}")
             if markers:
                 if len(markers) > 1 or parameter.default is not _MISSING:
                     raise DeclarationError(f"{where}: {name} requires one Inject and no default")
@@ -259,13 +288,16 @@ class _Plan:
                 provider = self._provider(marker, where)
                 params.append(Param(name, "inject", _base(annotation), _MISSING, where, provider))
                 continue
-            if _base(annotation) is Request:
+            alias = name
+            if explicit:
+                source = explicit.source
+                alias = explicit.alias or (name.replace("_", "-") if source == "header" else name)
+            elif base is Request:
                 source = "request"
-            elif _base(annotation) is WebSocket:
+            elif base is WebSocket:
                 source = "websocket"
             elif name in self.path_names:
                 source = "path"
-                self.bound.add(name)
             elif name == "body":
                 source = "body"
             else:
@@ -276,7 +308,16 @@ class _Plan:
                         f"Name the parameter 'body', or give it a scalar type to read it "
                         f"from the query string."
                     )
-            if self.socket and source in ("request", "body"):
+            if source == "path":
+                if alias not in self.path_names or parameter.default is not _MISSING:
+                    raise DeclarationError(f"{where}: invalid path parameter {alias!r}")
+                self.bound.add(alias)
+            if source in ("body", "form", "file"):
+                # 表单可包含多个字段；JSON 或字节流只能有一个消费者，包括嵌套提供者。
+                if self._body is not None and (source == "body" or self._body == "body"):
+                    raise DeclarationError(f"{where}: conflicting request body declarations")
+                self._body = source
+            if self.socket and source in ("request", "body", "form", "file"):
                 raise DeclarationError(
                     f"{where}: a WebSocket endpoint has no {source}; "
                     f"read headers and messages from its WebSocket parameter"
@@ -285,7 +326,7 @@ class _Plan:
                 raise DeclarationError(
                     f"{where}: only a @websocket endpoint can take a WebSocket parameter"
                 )
-            params.append(Param(name, source, annotation, parameter.default, where))
+            params.append(Param(name, source, annotation, parameter.default, where, alias=alias))
         return tuple(params), hints
 
     def _provider(self, marker: Inject, where: str) -> _Provider:
@@ -349,11 +390,29 @@ async def _read(
                 arguments[param.name] = value
                 continue
         elif source == "path":
-            value, absent = connection.path_params[param.name], False
+            value, absent = connection.path_params[param.alias], False
+        elif source == "cookie":
+            value = connection.cookies.get(param.alias)
+            absent = value is None
         else:
-            values = connection.query.get(param.name)
-            absent = values is None
+            values: list[Any]
+            if source == "header":
+                values = connection.headers.getlist(param.alias)
+            elif source in ("form", "file"):
+                assert isinstance(connection, Request)
+                values = (await connection.form()).getlist(param.alias)
+                if any(isinstance(v, UploadFile) != (source == "file") for v in values):
+                    errors.append(
+                        {"loc": _loc(param), "msg": "Invalid form field", "type": "form_type"}
+                    )
+                    continue
+            else:
+                values = connection.query.get(param.alias, [])
+            absent = not values
             value = values if param._many else values[-1] if values else None
+            if source == "file" and not absent:
+                arguments[param.name] = value
+                continue
         if absent:
             if param.required:
                 errors.append({"loc": _loc(param), "msg": "Field required", "type": "missing"})
@@ -404,7 +463,7 @@ def _dumper(annotation: Any) -> Callable[[Any], bytes]:
 
 
 def _loc(param: Param) -> list[str]:
-    return ["body"] if param.source == "body" else [param.source, param.name]
+    return ["body"] if param.source == "body" else [param.source, param.alias]
 
 
 def _unwrap(annotation: Any) -> Any:

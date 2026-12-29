@@ -31,34 +31,87 @@
 
 - ``App.endpoints`` 是拍平之后的全部接口，每个是一个 :class:`Endpoint`，形参是 :class:`Param`。
 
-没有依赖注入系统（依赖走 ``dep()``）；不生成 OpenAPI，但 ``App.endpoints`` 给出了生成它所需的
-一切。
-
-依赖方向严格单向：``app -> router -> binding -> routes / websocket -> http``。
+应用级依赖用 dep()，请求和连接级依赖用 Inject。OpenAPI 是显式启用的 App 子类，
+管理端点由 Monitor.management() 单独挂载。
 """
 
 from canary_framework.web.asgi.app.app import App
 from canary_framework.web.asgi.app.binding import Endpoint, Param
-from canary_framework.web.asgi.app.http import HTTPError, Request, Response
+from canary_framework.web.asgi.app.http import (
+    ClientDisconnect,
+    Connection,
+    EventStream,
+    FileResponse,
+    FormData,
+    Headers,
+    HTTPError,
+    Request,
+    Response,
+    ServerSentEvent,
+    UploadFile,
+)
+from canary_framework.web.asgi.app.injection import Inject
+from canary_framework.web.asgi.app.middleware import CallNext, Guard, Middleware, SocketNext, use
+from canary_framework.web.asgi.app.observability import Monitor, RequestEvent, request_id
+from canary_framework.web.asgi.app.openapi import OpenAPI, operation
+from canary_framework.web.asgi.app.params import Body, Cookie, File, Form, Header, Path, Query
 from canary_framework.web.asgi.app.router import Router
-from canary_framework.web.asgi.app.routes import delete, error, get, patch, post, put, websocket
+from canary_framework.web.asgi.app.routes import (
+    delete,
+    error,
+    get,
+    head,
+    options,
+    patch,
+    post,
+    put,
+    websocket,
+)
 from canary_framework.web.asgi.app.websocket import WebSocket, WebSocketClosedError
 
 __all__ = [
     "App",
+    "Body",
+    "CallNext",
+    "ClientDisconnect",
+    "Connection",
+    "Cookie",
     "Endpoint",
+    "EventStream",
+    "File",
+    "FileResponse",
+    "Form",
+    "FormData",
+    "Guard",
     "HTTPError",
+    "Header",
+    "Headers",
+    "Inject",
+    "Middleware",
+    "Monitor",
+    "OpenAPI",
     "Param",
+    "Path",
+    "Query",
     "Request",
+    "RequestEvent",
     "Response",
     "Router",
+    "ServerSentEvent",
+    "SocketNext",
+    "UploadFile",
     "WebSocket",
     "WebSocketClosedError",
     "delete",
     "error",
     "get",
+    "head",
+    "operation",
+    "options",
     "patch",
     "post",
     "put",
+    "request_id",
+    "use",
     "websocket",
 ]

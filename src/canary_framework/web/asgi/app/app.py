@@ -189,21 +189,28 @@ class _Web:
             await request.aclose()
 
     async def _serve_http(self, request: Request, send: _Send) -> None:
+        failure: Exception | None = None
         sending = False
-        try:
-            async with request._lifetime("request"):
-                async with request._lifetime("call"):
-                    response = await self._answer(request)
-                sending = True
-                await request.respond(response, send)
-        except Exception as exc:
-            # 事务先看到原异常，再由 @error 转为响应。发出响应后不能再补发错误响应。
-            if sending or isinstance(exc, ClientDisconnect):
-                raise
-            async with request._lifetime("request"):
-                async with request._lifetime("call"):
-                    response = await self._recover(request, exc)
-                await request.respond(response, send)
+        while True:
+            try:
+                # 接口和错误处理器各有自己的作用域。将异常交给处理器之前先让资源看到它。
+                async with request._lifetime("request"):
+                    async with request._lifetime("call"):
+                        if failure is None:
+                            response = await self._answer(request)
+                        else:
+                            response = await self._recover(request, failure)
+                    sending = True
+                    await request.respond(response, send)
+                return
+            except Exception as exc:
+                if sending or isinstance(exc, ClientDisconnect):
+                    raise
+                if failure is not None:
+                    # 错误处理器本身失败时不再递归调用处理器。
+                    await request.respond(_fallback(request, exc), send)
+                    return
+                failure = exc
 
     async def _answer(self, request: Request) -> Response:
         found = self._table.find(request.scope["path"])
@@ -266,17 +273,16 @@ class _Web:
         """交给类型最贴近的处理器；没有处理器时，``HTTPError`` 按自身应答，其余应答 500。"""
         for klass in type(exc).__mro__:
             handler = self._handlers.get(klass)
-            if handler is None:
-                continue
-            try:
+            if handler is not None:
                 return respond(await invoke(handler, request, exc))
-            except Exception as failure:
-                exc = failure
-                break
-        if isinstance(exc, HTTPError):
-            return Response.json({"detail": exc.detail}, status=exc.status, headers=exc.headers)
-        _log.error("%s %s failed", request.method, request.path, exc_info=exc)
-        return Response.json({"detail": "Internal Server Error"}, status=500)
+        return _fallback(request, exc)
+
+
+def _fallback(request: Request, exc: Exception) -> Response:
+    if isinstance(exc, HTTPError):
+        return Response.json({"detail": exc.detail}, status=exc.status, headers=exc.headers)
+    _log.error("%s %s failed", request.method, request.path, exc_info=exc)
+    return Response.json({"detail": "Internal Server Error"}, status=500)
 
 
 async def _not_found(_: Request | WebSocket) -> Never:
