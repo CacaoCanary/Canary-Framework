@@ -4,12 +4,19 @@
 
 `await request.body()` 读取完整字节并缓存。需要逐块处理时，直接遍历 `request.stream()`。
 
-```python
+同一段中文，字符数和字节数可能不同。把上限暂时设为 6 字节，看看第几个字会触发限制。运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+
+<!-- verify -->
+```python title="count_bytes.py"
+import asyncio
+
+import httpx
+
 from canary_framework.web.asgi.app import App, Request, post
 
 
 class Uploads(App):
-    max_body_size = 32 * 1024 * 1024
+    max_body_size = 6
 
     @post("/count")
     async def count(self, request: Request) -> int:
@@ -17,7 +24,29 @@ class Uploads(App):
         async for chunk in request.stream():
             size += len(chunk)
         return size
+
+
+async def main():
+    async with Uploads() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            ok = await client.post("/count", content="你好".encode())
+            print(ok.status_code, ok.json())
+            large = await client.post("/count", content="你好呀".encode())
+            print(large.status_code)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
+
+```text title="python count_bytes.py"
+200 6
+413
+```
+
+这几个汉字各占三个 UTF-8 字节。前两个刚好达到上限，加一个字便会超限。
+示例只累计长度，内存开销不会随整段内容一起增长。如果业务需要多次读取同一份内容，`body()` 更合适，代价是缓存完整请求体。
 
 - `max_body_size` 按实际读取的字节累计，超限抛出 `HTTPError(413)`。设为 `None` 时普通请求体没有框架限制，表单仍有单独的默认上限。需要限制大请求时，在应用上显式设置。
 - `stream()` 只消费一次。先读 `body()` 就能从缓存重放；直接消费流或解析表单后再读原始字节会抛出 `RuntimeError`。

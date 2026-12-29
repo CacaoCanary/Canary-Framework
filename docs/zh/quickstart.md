@@ -1,102 +1,142 @@
 # 快速开始
 
+这一页会打开一个内存数据库，算出 `6 × 7`，然后关闭连接。只需 Python 3.12 或更高版本，
+无需安装数据库服务。运行时留意一件事，程序只创建了 `UserService`，谁创建并关闭了数据库？
+
 ## 安装
 
 ```bash
 pip install canary-framework
 ```
 
-需要 Python 3.12 或更高版本。默认安装等同于 `canary-framework[core]`，只使用标准库。
-`running()` 和 `unit()` 等[测试辅助](extensions/test.md)也随核心提供。
+默认安装等同于 `[core]`，只用标准库。`running()` 和 `unit()` 等[测试辅助](extensions/test.md)也随核心提供。
 
-按需选择安装项，例如 `pip install "canary-framework[web]"`。
+??? info "怎么选其他安装项？"
+    | 安装项 | 适合的任务 |
+    | --- | --- |
+    | `[config]` | 从环境变量和配置文件读取[设置](extensions/config.md)。 |
+    | `[app]` | 编写 [ASGI 应用](extensions/app.md)，包含表单上传和 OpenAPI。 |
+    | `[server]` | 用 [Server](extensions/server.md) 运行已有 ASGI 应用。 |
+    | `[web]` | 同时使用 `app` 和 `server`。 |
+    | `[all]` | 安装全部运行时功能，即 `web` 加 `config`。 |
+    | `[docs]` | 在本地构建文档。 |
+    | `[test]` | 运行核心测试。 |
+    | `[dev]` | 使用 `all`、`test` 与开发工具。文档工具单独选择。 |
 
-- `config` 提供[配置管理](extensions/config.md)。
-- `app` 提供 [ASGI 应用](extensions/app.md)，包含表单上传和 OpenAPI。`server` 提供 [ASGI 服务器](extensions/server.md)。
-- `web` 同时安装 `app` 和 `server`。`all` 安装全部运行时功能，包括 `web` 和 `config`。
-- `docs` 安装文档工具，`test` 安装测试工具。`dev` 包含 `all`、`test` 和框架开发工具。
-  同时开发框架和文档时可安装 `canary-framework[dev,docs]`。
+    ```bash
+    pip install "canary-framework[web]"
+    pip install "canary-framework[dev,docs]"
+    ```
 
 ## 第一个单元
 
-单元是继承了 `Canary` 的普通类。它无参构造，行为写在阶段钩子里。
+把整段保存为 `main.py`，然后运行 `python main.py`。先从最后的 `async with` 看起。
+`UserService` 的 `database = dep(Database)` 引出一条依赖，`Database` 又需要 `Config`。
 
-```python
-from canary_framework import Canary, init
+<!-- verify -->
+```python title="main.py"
+import asyncio
+import sqlite3
+
+from canary_framework import Canary, dep, init, start, stop
 
 
 class Config(Canary):
     @init
-    def load(self) -> None:
-        self.dsn = "postgresql://localhost/dev"
-```
-
-`@init` 标记的方法在 `init` 阶段运行。钩子可以是同步的，也可以是 `async def`，框架按
-返回值判断是否需要等待。
-
-## 声明依赖
-
-用 `dep()` 声明依赖。属性名由你决定：
-
-```python
-from canary_framework import Canary, dep, start, stop
+    def load(self):
+        self.path = ":memory:"
+        print("1  config loaded")
 
 
 class Database(Canary):
     config = dep(Config)
+    conn = None
 
     @start
-    async def connect(self) -> None:
-        self.pool = await open_pool(self.config.dsn)
+    def connect(self):
+        self.conn = sqlite3.connect(self.config.path)
+        print("2  database opened")
 
     @stop
-    async def close(self) -> None:
-        await self.pool.close()
-```
-
-`self.config` 的类型是 `Config`，类型检查器与 IDE 都能识别。
-
-## 运行
-
-```python
-import asyncio
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+            print("4  database closed")
 
 
 class UserService(Canary):
     database = dep(Database)
 
+    def answer(self):
+        row = self.database.conn.execute("SELECT 6 * 7").fetchone()
+        return row[0]
 
-async def main() -> None:
+
+async def main():
     async with UserService() as service:
-        rows = await service.database.pool.fetch("select 1")
-        print(rows)
+        print("3  answer =", service.answer())
 
 
 asyncio.run(main())
 ```
 
-`async with` 进入时依次进入 `init` 与 `start`，退出时回收。整张图（`Config` →
-`Database` → `UserService`）自己按依赖顺序就位。
+```text title="python main.py"
+1  config loaded
+2  database opened
+3  answer = 42
+4  database closed
+```
+
+## 声明依赖
+
+`dep(Config)` 让 Canary 在当前作用域里寻找 `Config`。属性名 `config` 是你取的。
+同一张图的另一个单元也可以把它叫作 `settings`，两处拿到的仍是[同一个对象](dependency-injection.md#sharing)。
+
+## 运行
+
+按输出的编号读一次执行过程。
+
+1. `@init` 设置路径。图中所有单元都初始化成功，Canary 才允许打开连接。
+2. `@start` 打开数据库。`self.config.path` 正是第一步写入的值。
+3. `async with` 的主体开始执行，此时连接已经可用。
+4. 主体结束时，`UserService` 先退出，随后 `Database` 关闭连接。内存库也随之消失。
+
+??? question "删掉 SELECT 里的 7，会漏关连接吗？"
+    把 SQL 改成 `"SELECT 6 *"`。第 3 行输出会消失，SQLite 抛出 `OperationalError`，
+    第 4 行仍会打印。再试着让 `sqlite3.connect` 抛错。这次 `close` 仍会执行，
+    但 `conn` 是 `None`，所以没有连接需要关闭。这就是保留条件判断的原因。
+
+!!! note "为什么用同步的 SQLite？"
+    这里用内存查询让示例只依赖标准库。同步钩子会占用事件循环线程。
+    有较长 I/O 的服务应使用异步驱动，在 `async def` 钩子里等待连接和关闭。
 
 ## 四个动作
 
-需要分步控制时用显式写法，效果与 `async with` 一致：
+宿主需要控制时机时，可以把构造、初始化、启动和停止分开。在上面的程序中用以下内容替换 `main`。
 
 ```python
-service = UserService()
-await service.init()     # 全部 @init
-await service.start()    # 全部 @start
-await service.stop()     # 逆序全部 @stop
+async def main():
+    service = UserService()
+    await service.init()
+    await service.start()
+    try:
+        print("3  answer =", service.answer())
+    finally:
+        await service.stop()
 ```
 
-未调用 `init()` 就 `start()` 会抛 `LifecycleError`，而不是静默跳过一个阶段。
+`start()` 失败时已经完成回滚。启动成功后，`finally` 负责业务代码抛错时的回收。
+跳过 `init()` 会得到 `LifecycleError`。[逐步观察回滚](lifecycle.md#rollback)。
 
 ## 在哪个阶段做什么
 
-- **构造**：不做任何事。单元必须能无参构造，此时依赖尚不可用。
-- **`@init`**：只需要依赖、不获取外部资源的准备工作——校验、建索引、计算派生值。
-- **`@start`**：获取资源、启动后台任务。只有在此获取的东西才会被 `@stop` 回收。
-- **`@stop`**：释放 `@start` 获取的东西。
+| 问自己 | 放在哪里 | 为什么 |
+| --- | --- | --- |
+| 只需要默认值吗？ | 无参构造 | 此时还不能读取依赖。 |
+| 结果在重启后还能用吗？ | `@init` | 同一张图重启时保留初始化结果。 |
+| 每次运行都要重新拿到资源吗？ | `@start` | 连接随停机关闭，下次需要重建。 |
+| 启动只完成了一半怎么办？ | `@stop` | 只释放真正拿到的资源，清空句柄。 |
 
 ## 完整示例
 

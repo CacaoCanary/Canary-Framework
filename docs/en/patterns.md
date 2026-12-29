@@ -85,9 +85,12 @@ dependencies are static, so every declared unit is brought up whether it is used
 A graph has one instance per **type**, and a subclass is another type. When you need a fixed
 few instances of the same kind, write a subclass for each:
 
+In this fragment, `open_pool` stands for your database driver's asynchronous pool factory.
+
 ```python
 class Database(Canary):
     dsn = "postgresql://primary/app"
+    pool = None
 
     @start
     async def connect(self) -> None:
@@ -95,7 +98,9 @@ class Database(Canary):
 
     @stop
     async def close(self) -> None:
-        await self.pool.close()
+        if self.pool is not None:
+            await self.pool.close()
+            self.pool = None
 
 
 class Replica(Database):
@@ -118,7 +123,7 @@ its own `@start` instead.
 
 A `@start` that raises halfway runs its unit's `@stop` at once, and `start()` then releases the
 dependencies it brought up. Write `@stop` to release only what was actually acquired — above,
-`driver` defaults to `None` for exactly this reason.
+`pool` defaults to `None` for exactly this reason.
 
 ## Blocking work in hooks
 
@@ -157,7 +162,10 @@ flight, and only then gives its resources back. `@stop` expresses the second hal
 is a pair of phases of your own, left unit-first — the root closes the gate, then the units
 below it drain:
 
-```python
+<!-- verify -->
+```python title="shutdown.py"
+import asyncio
+
 from canary_framework import Canary, Phase, dep, enter, leave, start, stop
 
 drain = Phase("drain")
@@ -165,38 +173,70 @@ serving = Phase("serving", after=start, leave=drain)
 
 
 class Worker(Canary):
-    queue = dep(Queue)
+    @start
+    def prepare(self):
+        self.pending = []
 
     @drain
-    async def finish(self) -> None:
-        await self.queue.join()             # finish what is in flight
+    async def finish(self):
+        await asyncio.gather(*self.pending)
+        print("worker drained")
 
     @stop
-    async def cancel(self) -> None:
-        self.task.cancel()
+    def close(self):
+        print("worker stopped")
 
 
 class Daemon(Canary):
     worker = dep(Worker)
 
-    async def start(self) -> None:
+    async def start(self):
         await super().start()
         await enter(self, serving)
 
-    async def stop(self) -> None:
-        await leave(self, serving)          # @drain, this unit first
-        await super().stop()                # @stop
+    @serving
+    def accept(self):
+        self.accepting = True
+
+    def submit(self, job):
+        if self.accepting:
+            self.worker.pending.append(asyncio.create_task(job()))
 
     @drain
-    def refuse(self) -> None:
-        self.accepting = False              # take nothing new
+    def refuse(self):
+        self.accepting = False
+        print("gate closed")
+
+    async def stop(self):
+        try:
+            await leave(self, serving)
+        finally:
+            await super().stop()
+
+
+async def main():
+    async with Daemon() as daemon:
+        daemon.submit(lambda: asyncio.sleep(0.01))
+        print("job accepted")
+
+
+asyncio.run(main())
 ```
 
-`async with Daemon()` and plain `start()` / `stop()` both go through the two overridden
-methods. Shutdown runs `Daemon.refuse` → `Worker.finish` → `Worker.cancel` → the queue's
-`@stop`. `leave(self, serving)` does not touch `start`, so the whole graph is still up while
-it drains; calling `stop()` again does nothing, and after a restart `serving` is entered
-again.
+```text title="python shutdown.py"
+job accepted
+gate closed
+worker drained
+worker stopped
+```
+
+Look at the order of `gate closed` and `worker drained`. First `leave(self, serving)`
+calls `Daemon.refuse` to stop submissions, then `Worker.finish` to await the job. The
+`start` phase is still active, so the job can use its dependencies. Only then does
+`super().stop()` close the worker. Cancelling tasks directly on stop might lose accepted work.
+
+This example submits one short job. A long-running process also needs to remove completed
+tasks, handle job errors and set a drain deadline. A slow job could otherwise delay shutdown indefinitely.
 
 ## Hosting
 

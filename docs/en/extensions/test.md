@@ -12,6 +12,48 @@ from canary_framework.test import running, unit
     Extensions may change in a minor release until they are declared stable — see
     [Versioning & Compatibility](../versioning.md#extensions).
 
+## Replace the clock {#clock}
+
+A job tied to the system clock is hard to reproduce. Supply a fixed clock and check that the test and the job see the same instance.
+
+<!-- verify -->
+```python title="fake_clock.py"
+import asyncio
+
+from canary_framework import Canary, dep
+from canary_framework.test import running, unit
+
+
+class Clock(Canary):
+    def now(self):
+        raise NotImplementedError
+
+
+class ManualClock(Clock):
+    def now(self):
+        return 30
+
+
+class Job(Canary):
+    clock = dep(Clock)
+
+
+async def main():
+    clock = ManualClock()
+    async with running(Job, {Clock: clock}) as job:
+        print("time =", job.clock.now())
+        print("same instance:", unit(job, Clock) is clock)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python fake_clock.py"
+time = 30
+same instance: True
+```
+
 ## `running`: start a graph on test doubles
 
 ```python

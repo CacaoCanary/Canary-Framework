@@ -3,23 +3,52 @@
 单元是继承了 `Canary` 的普通类。`Canary` 做两件事：把这个类纳入依赖图（于是别人可以
 `dep()` 它），并给它四个生命周期动作。
 
-```python
-from canary_framework import Canary, dep, init, start, stop
+同一只计数器打开两次，会从头开始吗？把初始化和每次启动放在不同的钩子里，运行两轮。
+
+<!-- verify -->
+```python title="counter.py"
+import asyncio
+
+from canary_framework import Canary, init, start, stop
 
 
-class Database(Canary):
-    config = dep(Config)
+class Counter(Canary):
+    @init
+    def prepare(self):
+        self.runs = 0
+        print("init")
 
     @start
-    async def connect(self) -> None:
-        self.pool = await open_pool(self.config.dsn)
+    def begin(self):
+        self.runs += 1
+        print("start", self.runs)
 
     @stop
-    async def close(self) -> None:
-        await self.pool.close()
+    def finish(self):
+        print("stop", self.runs)
+
+
+async def main():
+    counter = Counter()
+    for _ in range(2):
+        async with counter:
+            pass
+
+
+asyncio.run(main())
 ```
 
-除此之外它仍是普通 Python 类，可以继承、混入、嵌套。
+```text title="python counter.py"
+init
+start 1
+stop 1
+start 2
+stop 2
+```
+
+两次 `async with` 用的是同一个对象。第一次退出后，`@start` 的进入记录已清除，
+`@init` 的记录仍在，`runs` 也保留在实例上。试着把 `counter = Counter()` 移进循环，
+你会看到两次 `init` 和两次 `start 1`。这也是[作用域](dependency-injection.md#sharing)由谁创建的区别。
 
 ## 四个动作
 
@@ -52,12 +81,28 @@ and read the values from those dependencies in @init or @start.
 正确写法是把构造参数改写成依赖，值在钩子里从协作者读取：
 
 ```python
+import sqlite3
+
+from canary_framework import Canary, dep, start, stop
+
+
+class Config(Canary):
+    dsn = ":memory:"
+
+
 class Database(Canary):
     config = dep(Config)
+    conn = None
 
     @start
-    async def connect(self) -> None:
-        self.pool = await open_pool(self.config.dsn)
+    def connect(self) -> None:
+        self.conn = sqlite3.connect(self.config.dsn)
+
+    @stop
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
 ```
 
 这条约束是有意的：`@start` 有配对的 `@stop`，而构造没有配对的析构。把需要外界输入的

@@ -1,4 +1,18 @@
+---
+lab: lifecycle
+---
+
 # Lifecycle
+
+If the cache fails to connect, do you close the database? Choose **Simulate failure**, then
+drag the slider or use the arrow keys. Arrows show execution order in this phase. Yellow
+marks work in progress, a check means ready, and a red cross signals failure.
+
+<!-- canary-graph -->
+
+This example assumes `Database` has already connected and has no other users. Actual I/O
+determines which branch finishes first. `Service` waits for both branches to succeed and
+exits before either dependency. [Run the failure example](#rollback).
 
 ## Phases
 
@@ -135,6 +149,64 @@ except ConnectionError:
 ```
 
 ## Failure
+
+### Who gets a stop hook after partial startup? {#rollback}
+
+Reduce the graph to `Service` and `Cache`. The cache allocates a buffer before its connection
+fails. Which of `Service.shutdown` and `Cache.release` will run?
+
+<!-- verify -->
+```python title="rollback.py"
+import asyncio
+
+from canary_framework import Canary, dep, start, stop
+
+
+class Cache(Canary):
+    @start
+    def connect(self):
+        self.buffer = bytearray(16)
+        print("cache: allocated")
+        raise ConnectionError("offline")
+
+    @stop
+    def release(self):
+        self.buffer = None
+        print("cache: released")
+
+
+class Service(Canary):
+    cache = dep(Cache)
+
+    @start
+    def serve(self):
+        print("service: started")
+
+    @stop
+    def shutdown(self):
+        print("service: stopped")
+
+
+async def main():
+    try:
+        async with Service():
+            print("ready")
+    except ConnectionError as exc:
+        print("caller:", exc)
+
+
+asyncio.run(main())
+```
+
+```text title="python rollback.py"
+cache: allocated
+cache: released
+caller: offline
+```
+
+The cache entered its startup hook, so it must release the buffer. The service was waiting
+and never reached its own startup hook. Its stop hook is skipped. By the time the caller
+sees `ConnectionError`, cleanup is complete. This is where a retry can begin.
 
 **Startup failure.** `start()` cleans up after itself:
 

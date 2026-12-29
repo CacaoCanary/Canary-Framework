@@ -1,0 +1,21 @@
+<fieldset class="cf-lab cf-trace">
+  <legend>{{ '切换请求' if zh else 'Choose a request' }}</legend>
+  <div class="cf-cases">
+    {% for code, path, member in [(200, '7', 'yes'), (422, 'x', 'yes'), (403, 'x', 'no')] %}
+      <label>
+        <input type="radio" name="trace" value="{{ code }}" {% if loop.first %}checked{% endif %}>
+        <span>GET /books/{{ path }}<small>x-member: {{ member }}</small></span>
+      </label>
+    {% endfor %}
+  </div>
+  <ol aria-label="{{ '执行顺序' if zh else 'Execution order' }}">
+    {% for item in (['路由匹配', '会员检查', '参数校验', '提供者', '接口'] if zh else ['Route', 'Guard', 'Validate', 'Provider', 'Handler']) %}
+      <li>{{ item }}</li>
+    {% endfor %}
+  </ol>
+  <div role="status">
+    <p><b>200</b> {{ '编号 7 有效，调用 language()，再执行 book()。' if zh else 'ID 7 is valid. Call language(), then book().' }}</p>
+    <p><b>422</b> {{ '会员检查通过，但 x 无法转成整数。后两步跳过。' if zh else 'The guard passes but x is not an integer. Skip the last two steps.' }}</p>
+    <p><b>403</b> {{ 'Member 拒绝访问。连编号是否合法都不必检查。' if zh else 'Member denies access. No need to validate the ID.' }}</p>
+  </div>
+</fieldset>

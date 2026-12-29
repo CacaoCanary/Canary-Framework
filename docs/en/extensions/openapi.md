@@ -8,7 +8,12 @@ A plain `App` keeps its schema private. Subclass `OpenAPI` to enable three GET r
 | `/docs` | Swagger UI |
 | `/redoc` | ReDoc |
 
-```python
+To inspect the contract without a server, install `canary-framework[app]`. Run this file to see which status codes appear for `/readers`.
+
+<!-- verify -->
+```python title="main.py"
+import asyncio
+
 from pydantic import BaseModel
 
 from canary_framework import dep
@@ -35,7 +40,29 @@ class Library(OpenAPI):
 
 
 app = Library()
+
+
+async def main():
+    await app.init()
+    schema = app.build_document()
+    create = schema["paths"]["/readers"]["post"]
+    print(schema["openapi"], create["operationId"])
+    print(*sorted(create["responses"]))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
+
+```text title="python main.py"
+3.1.0 createReader
+201 409 422
+```
+
+`@post` supplies `201`. Body validation adds `422`. The author documents `409` with
+`@operation`. Remove that declaration and run it again to get `201 422`. Returning `409`
+on duplicates still requires a check in your code. Here `build_document()` regenerates a
+dictionary for inspection. Live requests use the version cached at initialization.
 
 Save this as `main.py` and run `uvicorn main:app` with uvicorn installed, or have a [Server](server.md) depend on `Library`. The application builds and caches the document during `@init` after assembling its endpoint table. A route that conflicts with one of the three documentation routes fails at initialization.
 

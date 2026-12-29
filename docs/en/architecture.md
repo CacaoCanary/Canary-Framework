@@ -1,25 +1,70 @@
+---
+lab: architecture
+---
+
 # Architecture
 
-The framework is a thin layer over plain Python classes. It separates **declaration** (markers
-on a class) from **interpretation** (the engine that reads them and drives).
+Suppose `Service` needs a database and a cache that share a configuration. One line,
+`async with Service()`, starts them all. Why look up dependencies by type? Which tasks
+can overlap? When the cache fails, why can the caller still be waiting for database cleanup?
 
 ## Layers
 
-```
-errors            exceptions, usable by any layer
-   ▲
-meta              declaration: phase / dep / introspect
-   ▲
-flow              lifecycle flow: scope / graph / invoke / enter / leave
-   ▲
-canary            facade: the Canary base class and dep()
-```
+Read from the top down. Arrows show the allowed direction of imports in the core.
+Expand a layer to see its role in startup.
 
-The dependency direction is strictly one-way: `canary → flow → meta → errors`. Only
-`canary` depends on both sides, which is exactly a facade's job.
+<div class="cf-layers" markdown="1">
 
-This is not merely documented — `tests/test_layering.py` parses every module's imports with
-`ast` and asserts the direction, so any reverse dependency fails the test.
+??? abstract "canary · Public entry points"
+    `dep(Config)` declares a dependency on the class. `async with Service()` calls `init()`
+    and `start()` in order and calls `stop()` when the block exits, even on a business error.
+    The host only needs these public actions.
+
+??? abstract "flow · Execution and cleanup"
+    `Scope` holds instances and phase state. `graph` checks for cycles before hooks run.
+    `enter` waits for prerequisites and `leave` checks for remaining users. This layer
+    decides when your methods run.
+
+??? abstract "meta · Declarations and inspection"
+    `@start` marks a method. `dep()` returns a descriptor holding a type. A walk through
+    the inheritance hierarchy collects declarations. Overriding an attribute replaces a
+    declaration without a separate registry.
+
+??? abstract "errors · Error contracts"
+    Invalid declarations, dependency cycles and phase ordering errors have distinct types.
+    Any layer can report a failure. A caller can decide whether to correct configuration
+    or abort startup.
+
+</div>
+
+The order `canary → flow → meta → errors` allows imports pointing down across layers.
+`tests/test_layering.py` inspects imports and fails on a reverse dependency.
+This keeps HTTP knowledge outside the core while extensions reuse its lifecycle.
+
+## Design trade-offs {#tradeoffs}
+
+| Decision | Benefit | Cost |
+| --- | --- | --- |
+| Key dependencies by class | Classes sharing a name stay distinct. Type checkers can follow attributes. | One instance of each type per scope. Model [a fixed pair of databases](patterns.md#several-instances-of-one-kind) separately. |
+| Check the graph before startup | A configuration error can surface before another branch opens a socket. | A slow `@init` delays `@start` even on independent branches. |
+| Let independent work finish before releasing it | If one branch fails, another can finish acquisition and use its usual cleanup path. | A slow branch can delay error propagation. Set timeouts at the point of I/O. |
+| Give each root its own scope | Two apps or tests run independently in one process. | Services sharing a pool need a common graph. Use [Inject](extensions/injection.md) for request data. |
+
+## How much can parallel startup save? {#timing}
+
+Assume configuration is ready. Only the asynchronous waits in `Database` (yellow) and
+`Cache` (blue) count here. Make the cache slower than the database, then shorten the
+database wait and watch the total.
+
+<!-- canary-timing -->
+
+Serial waiting takes `D + C`. Parallel waiting takes `max(D, C)`. With an 80 ms database
+and a 40 ms cache, reducing cache latency to 10 ms still leaves the service waiting
+80 ms for the database. Look for the longest dependency chain first.
+
+This model ignores scheduling and other units. It is an estimate. Two synchronous hooks
+that block the same event loop cannot overlap their waits. Read about
+[blocking work](patterns.md#blocking-work-in-hooks) and [interpreting unit durations](extensions/observability.md).
 
 ## Modules
 

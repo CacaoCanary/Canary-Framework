@@ -81,9 +81,22 @@ Dependencies exist from @init onward, not in __init__.
 一次运行共享的状态保存在 `Scope` 里。作用域由**第一个被驱动的单元**创建，它就是这张图
 的根；图上其余实例都由框架构造并登记进同一个作用域。
 
-**同一个作用域内，每个类型只有一个实例。** 菱形依赖只会得到一份共享实例：
+### 两条路径会拿到几份配置？ {#sharing}
 
-```python
+`Root` 下挂着 `Left` 和 `Right`，两边都声明了 `dep(Config)`。再构造一个 `Root`，
+现在一共有四条访问配置的路径。用 `is` 比较对象身份，排除“值相等，实例不同”的情形。
+
+<!-- verify -->
+```python title="scope.py"
+import asyncio
+
+from canary_framework import Canary, dep
+
+
+class Config(Canary):
+    pass
+
+
 class Left(Canary):
     config = dep(Config)
 
@@ -97,25 +110,34 @@ class Root(Canary):
     right = dep(Right)
 
 
-root = Root()
-await root.init()
-assert root.left.config is root.right.config      # 同一个
+async def main():
+    async with Root() as a, Root() as b:
+        print("same root:", a.left.config is a.right.config)
+        print("two roots:", a.left.config is b.left.config)
+
+
+asyncio.run(main())
 ```
 
-**两个各自构造的根是两张互不相干的图。** 连共享依赖也是两份：
-
-```python
-a, b = Root(), Root()
-await a.init()
-await b.init()
-assert a.left is not b.left
-assert a.left.config is not b.left.config
+```text title="python scope.py"
+same root: True
+two roots: False
 ```
+
+四条路径，两个实例。`a` 内的两个分支共享配置，`b` 的配置完全独立。
+如果 `Config` 换成连接池，这意味着同一张图不会重复建池。测试可以各启动一个根，
+避免相互污染。反过来，如果你把两个独立构造的根放进同一个事件循环，它们也不会自动共享连接。
+
+以类型为键还有一个代价。给 `dep(Database)` 起名 `primary` 和 `replica` 只会得到同一个实例。
+固定的两套库可以用[两个子类](patterns.md#several-instances-of-one-kind)分别声明；
+运行中才知道租户数量时，考虑让一个单元持有并回收按租户索引的连接池。
+
+下面的片段可放在 `async with` 内，把 `root` 换成 `a`。
 
 需要观察作用域时用 `scope_of()`：
 
 ```python
-from canary_framework import scope_of
+from canary_framework import scope_of, start
 
 scope = scope_of(root)
 scope.instances          # 类型 -> 实例

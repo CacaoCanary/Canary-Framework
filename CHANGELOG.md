@@ -4,6 +4,12 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- The bilingual guides now include interactive lifecycle, startup timing and HTTP diagrams,
+  plus runnable examples with tested output.
+  中英文文档新增生命周期、启动耗时和 HTTP 请求交互图，完整示例附有经测试验证的运行结果。
+
 ## [1.4.0] — 2026-12-29
 
 Canary 1.4 adds request and connection lifetimes to the Web extension. The core keeps

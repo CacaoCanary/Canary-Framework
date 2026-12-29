@@ -1,4 +1,17 @@
+---
+lab: lifecycle
+---
+
 # 生命周期
+
+如果缓存连接失败，还要不要关数据库？先选「模拟失败」，再拖动进度条或按方向键。
+箭头表示当前阶段的执行方向，黄色表示正在执行，对勾表示就绪，红叉表示启动失败。
+
+<!-- canary-graph -->
+
+这里演示一种可能的顺序，假设 `Database` 已经连接成功，且没有其他服务使用它。
+两条分支谁先完成取决于实际 I/O。`Service` 要等两边都成功才会启动，释放时则要先于它们退出。
+[直接运行失败示例](#rollback)。
 
 ## 阶段
 
@@ -125,6 +138,63 @@ except ConnectionError:
 ```
 
 ## 失败
+
+### 启动到一半失败，谁会收到停止通知？ {#rollback}
+
+把图缩减到 `Service` 和 `Cache`。`Cache` 已经分配了缓冲区，随后连接失败。
+先猜一下，`Service.shutdown` 和 `Cache.release` 哪一个会被调用？
+
+<!-- verify -->
+```python title="rollback.py"
+import asyncio
+
+from canary_framework import Canary, dep, start, stop
+
+
+class Cache(Canary):
+    @start
+    def connect(self):
+        self.buffer = bytearray(16)
+        print("cache: allocated")
+        raise ConnectionError("offline")
+
+    @stop
+    def release(self):
+        self.buffer = None
+        print("cache: released")
+
+
+class Service(Canary):
+    cache = dep(Cache)
+
+    @start
+    def serve(self):
+        print("service: started")
+
+    @stop
+    def shutdown(self):
+        print("service: stopped")
+
+
+async def main():
+    try:
+        async with Service():
+            print("ready")
+    except ConnectionError as exc:
+        print("caller:", exc)
+
+
+asyncio.run(main())
+```
+
+```text title="python rollback.py"
+cache: allocated
+cache: released
+caller: offline
+```
+
+`Cache` 已经进入过启动钩子，所以要释放缓冲区。`Service` 只是在等它，从未执行自己的启动钩子，
+也就无需执行停止钩子。直到释放完成，调用方才收到 `ConnectionError`。重试逻辑可以放在这里。
 
 **启动失败。** `start()` 自行清理：
 

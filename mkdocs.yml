@@ -1,4 +1,5 @@
 site_name: Canary Framework
+site_url: https://cacaocanary.github.io/Canary-Framework/
 site_description: Dependency injection and lifecycle for plain Python classes, with zero dependencies
 site_author: 张文博 (Canary)
 copyright: Copyright &copy; 2026 张文博 (Canary)
@@ -9,6 +10,10 @@ edit_uri: edit/main/docs/
 
 theme:
   name: material
+  custom_dir: templates
+  font: false
+  logo: assets/canary.svg
+  favicon: assets/canary.svg
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
@@ -26,7 +31,7 @@ theme:
         name: Switch to light mode
   features:
     - navigation.sections
-    - navigation.expand
+    - navigation.path
     - navigation.top
     - navigation.tracking
     - navigation.footer
@@ -39,7 +44,14 @@ theme:
     - content.tooltips
   icon:
     repo: fontawesome/brands/github
-    logo: material/bird
+
+watch:
+  - templates
+
+extra_css:
+  - assets/guide.css
+extra_javascript:
+  - assets/guide.js
 
 plugins:
   - search
@@ -69,6 +81,7 @@ plugins:
             Lifecycle: 生命周期
             Patterns: 常见用法
             Extensions: 扩展
+            Web: Web 开发
             Testing: 测试
             Configuration: 配置
             Web Application: Web 应用
@@ -92,6 +105,7 @@ markdown_extensions:
   - admonition
   - pymdownx.highlight:
       anchor_linenums: true
+      pygments_lang_class: true
   - pymdownx.inlinehilite
   - pymdownx.snippets:
       check_paths: true
@@ -110,9 +124,9 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Quick Start: quickstart.md
   - Why Canary: why-canary.md
   - What's New in 1.4: whats-new.md
-  - Quick Start: quickstart.md
   - Guide:
       - Units: canary.md
       - Dependencies: dependency-injection.md
@@ -121,6 +135,7 @@ nav:
   - Extensions:
       - Testing: extensions/test.md
       - Configuration: extensions/config.md
+  - Web:
       - Web Application: extensions/app.md
       - HTTP: extensions/http.md
       - Request injection: extensions/injection.md

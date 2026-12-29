@@ -1,0 +1,66 @@
+<div class="cf-graph cf-glass" data-graph>
+  {% if page.meta.landing %}
+    <div class="cf-graph-title">
+      <span><i></i>{{ '生命周期' if zh else 'Lifecycle' }}</span>
+      <span data-step>03 / 07</span>
+    </div>
+  {% endif %}
+  <svg class="cf-diagram" viewBox="0 0 520 340" role="img" aria-label="{{ 'Config 启动后，Database 与 Cache 并行启动。两者都成功后，Service 才能启动。' if zh else 'After Config, Database and Cache start in parallel. Service needs both to succeed.' }}">
+    <defs>
+      <marker id="cf-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M1 1 8 5 1 9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/>
+      </marker>
+      <linearGradient id="cf-node-face" x2=".25" y2="1">
+        <stop stop-color="var(--node-light)"/><stop offset="1" stop-color="var(--node-base)"/>
+      </linearGradient>
+      <linearGradient id="cf-node-gold" x2=".14" y2="1">
+        <stop stop-color="#fff4a0"/><stop offset=".34" stop-color="#ffe450"/>
+        <stop offset=".9" stop-color="#ffcd21"/><stop offset="1" stop-color="#ffdc43"/>
+      </linearGradient>
+      <linearGradient id="cf-node-rim" x1="0" y1="0" x2=".52" y2="1">
+        <stop stop-color="#fff"/><stop offset=".5" stop-color="#fff" stop-opacity=".29"/>
+        <stop offset="1" stop-color="#fff" stop-opacity=".86"/>
+      </linearGradient>
+    </defs>
+    <g class="cf-wires">
+      <path d="M260 76v18q0 14-14 14H130q-15 0-15 15v35"/>
+      <path d="M260 76v18q0 14 14 14h94q15 0 15 15v35"/>
+      <path d="M115 220v16q0 14 15 14h78q14 0 14 16v9"/>
+      <path d="M405 220v16q0 14-15 14h-78q-14 0-14 16v9"/>
+    </g>
+    <image href="{{ 'assets/canary.svg' | url }}" x="402" y="78" width="100" height="100"/>
+    <path class="cf-song" d="m405 104-9-8m20 0-3-12m-12 33-9 1"/>
+    {% for name,coords,width,state in [
+      ('Config','176 20',168,'ready'), ('Database','19 162',192,'busy'),
+      ('Cache','321 162',168,'busy'), ('Service','178 278',164,'idle')] %}
+      <g class="cf-node" transform="translate({{ coords }})" data-state="{{ state }}">
+        <rect width="{{ width }}" height="55" rx="19"/>
+        <g transform="translate(19 15)" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+          {% if name == 'Config' %}
+            <path d="M1 6h5m7 0h10M1 18h10m7 0h5"/><circle cx="9" cy="6" r="3"/><circle cx="15" cy="18" r="3"/>
+          {% elif name == 'Database' %}
+            <ellipse cx="12" cy="5" rx="10" ry="4"/><path d="M2 5v14a10 4 0 0 0 20 0V5M2 12a10 4 0 0 0 20 0"/>
+          {% elif name == 'Cache' %}
+            <path d="m1 7 11-6 11 6-11 6Zm0 5 11 6 11-6M1 17l11 6 11-6"/>
+          {% else %}
+            <path d="m2 6 10-5 10 5v12l-10 5-10-5Zm0 0 10 6 10-6M12 12v11"/>
+          {% endif %}
+        </g>
+        <text x="55" y="35">{{ name }}</text>
+        <g transform="translate({{ width - 20 }} 28)" class="cf-state">
+          <circle r="4"/><path d="m-5 0 3 4 7-8"/><path d="m-4-4 8 8m0-8-8 8"/>
+        </g>
+      </g>
+    {% endfor %}
+  </svg>
+  <div class="cf-player" hidden>
+    <button type="button" class="cf-play" aria-label="{{ '播放' if zh else 'Play' }}">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3 17 10 5 17Z"/><path d="M5 4h4v12H5zm7 0h4v12h-4z"/></svg>
+    </button>
+    <input type="range" min="0" max="6" value="2" aria-label="{{ '切换生命周期步骤' if zh else 'Lifecycle step' }}">
+    <button type="button" class="cf-failure" aria-pressed="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2 9 16H1Z M10 8v4m0 3v.1"/></svg>{{ '模拟失败' if zh else 'Simulate failure' }}
+    </button>
+  </div>
+  <div class="cf-caption" role="status"><b>@start</b> <span>{{ 'Database 和 Cache 可以并行启动。' if zh else 'Database and Cache can start in parallel.' }}</span></div>
+</div>
