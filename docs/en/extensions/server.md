@@ -121,6 +121,8 @@ class Metrics(Canary):
 
 ## An application from another framework
 
+<a id="external-app"></a>
+
 Assign any ASGI application to `self.app` in an `@init` hook. Once assigned it is what gets
 served, and the application units depended on are no longer added automatically:
 

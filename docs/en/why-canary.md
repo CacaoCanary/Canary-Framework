@@ -111,7 +111,6 @@ async def get_book(book_id: int, repo: Annotated[BookRepository, Depends(books)]
     ...
 ```
 
-The other way round, Canary does the listening: hand the FastAPI application to the
-[`Server` unit](extensions/server.md) and no lifespan needs writing. The `library` project in
-[Canary-Framework-Example](https://github.com/CacaoCanary/Canary-Framework-Example)
-(`--stack fastapi`) is a complete version of that, with tests.
+You can also [serve FastAPI with a Canary `Server`](extensions/server.md#external-app).
+If FastAPI already manages resources in its own lifespan, set `lifespan="on"` on the
+`Server` class so those startup and shutdown hooks run.

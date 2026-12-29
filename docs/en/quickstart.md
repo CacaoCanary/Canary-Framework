@@ -143,29 +143,6 @@ cleanup if your query raises. Skipping `init()` raises `LifecycleError`.
 | Do I need to acquire the resource on every run? | `@start` | A closed connection needs replacing. |
 | What happens if startup fails halfway? | `@stop` | Release only acquired resources and clear their handles. |
 
-## Complete examples
-
-[Canary-Framework-Example](https://github.com/CacaoCanary/Canary-Framework-Example) holds five
-projects, deliberately different in shape. It is also checked out at `examples/` as a
-submodule of this repository.
-
-- **library** — a library management system with RAG: a request-driven HTTP API.
-- **telemetry** — device telemetry and alerting: a long-running daemon on the core alone.
-- **relay** — a store's edge relay: one process, two ports, several applications.
-- **pipeline** — a statement import pipeline: HTTP and queue consumers in one process, with a
-  two-step shutdown.
-- **shop** — moving an existing FastAPI application onto Canary in two steps.
-
-The projects with a web service write their HTTP layer twice — once as
-[application units](extensions/app.md), once in plain FastAPI — over a single copy of the
-business code.
-
-```bash
-git clone https://github.com/CacaoCanary/Canary-Framework-Example.git
-cd Canary-Framework-Example/library
-uv sync && uv run pytest && uv run python main.py
-```
-
 ## Hosting
 
 The framework knows nothing about shells. ASGI, a CLI or a message consumer all wire up the
