@@ -171,13 +171,15 @@ async with Gateway():  # dependencies start, then it listens
 The application and the server know only the ASGI protocol, so they also work apart:
 `app = LibraryApi()` then `uvicorn main:app`, or a `Server` serving a FastAPI application.
 
-Extensions are provisional: their API may still change in a minor release.
-
 ## Stability
 
-1.0 is the first stable release. The public API follows
-[Semantic Versioning](https://cacaocanary.github.io/Canary-Framework/versioning/): no
-breaking changes before 2.0, and removals are deprecated for at least one minor release first.
+Under the [compatibility policy](https://cacaocanary.github.io/Canary-Framework/versioning/),
+minor releases preserve the stable public API of the core. Removals happen only in major
+releases, after at least one minor release with a deprecation warning. Extension APIs are
+provisional and may change in a minor release.
+
+If you're upgrading from 1.0 and call the engine directly, check the
+[two breaking changes in 1.1](https://cacaocanary.github.io/Canary-Framework/whats-new-1.1/).
 
 ## Documentation
 

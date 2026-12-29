@@ -1,19 +1,24 @@
 # Versioning & Compatibility
 
-Canary Framework follows [Semantic Versioning](https://semver.org/) from 1.0.0 on. Versions
-before 1.0 were exploratory and made breaking changes freely.
+Since 1.0.0, Canary Framework has applied [Semantic Versioning](https://semver.org/) to the
+[stable public API of the core](#public-api). [Extensions](#extensions) share the core's
+version number. Their APIs are provisional and may change in a minor release.
+Versions before 1.0 made no compatibility guarantees.
 
 ## What each number means
 
 | Release | May contain |
 |---|---|
 | Patch — `1.0.x` | Bug fixes and documentation. No new public names. |
-| Minor — `1.x.0` | New features and deprecations. Existing code keeps working. |
+| Minor — `1.x.0` | New features and deprecations that preserve the stable public API of the core. |
 | Major — `x.0.0` | Breaking changes, each listed in the changelog with a migration path. |
 
-There has been one exception: 1.1 changed two things used by code that drove the engine
-directly (`advance` / `unwind` were renamed, and `stop()` on a unit still in use no longer
-reclaims the whole graph); see [What's New in 1.1](whats-new-1.1.md).
+### Exception when upgrading from 1.0
+
+Version 1.1 introduced two breaking changes for code that drives the engine directly.
+`enter()` and `leave()` replaced `advance()` and `unwind()`, respectively. Calling `stop()`
+on a unit still in use now skips that unit instead of reclaiming the whole graph.
+See [What's New in 1.1](whats-new-1.1.md) for the new signatures and migration examples.
 
 ## The public API {#public-api}
 
@@ -48,14 +53,15 @@ third-party dependencies.
 
 ## Deprecation
 
-A public name or behaviour is removed only in a major release, and only after at least one
-minor release in which using it emits a `DeprecationWarning` naming its replacement. Every
-deprecation is recorded in the changelog.
+The core removes names or behaviours from its stable public API only in a major release.
+For at least one minor release before removal, using the deprecated API emits a
+`DeprecationWarning` naming its replacement. The changelog lists every deprecation.
 
 ## Supported versions
 
-Only the latest minor release receives fixes, including security fixes. Upgrading within a
-major version is expected to be a drop-in change.
+Only the latest minor release receives fixes, including security fixes. If you use provisional
+extensions, check the [changelog](https://github.com/CacaoCanary/Canary-Framework/blob/main/CHANGELOG.md)
+for API changes before upgrading.
 
 ## Python versions
 

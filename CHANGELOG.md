@@ -405,13 +405,14 @@ Found by the new randomised lifecycle tests
 
 ## [1.0.0] — 2026-09-23
 
-The first stable release. The core introduced in 0.10 is kept; from here on the public API
-follows Semantic Versioning — no breaking changes before 2.0, and removals are deprecated for at
-least one minor release first. See the
-[versioning policy](https://cacaocanary.github.io/Canary-Framework/versioning/).
+The first stable release kept the core introduced in 0.10 and established a
+[compatibility policy](https://cacaocanary.github.io/Canary-Framework/versioning/) for its public API.
+If you call the engine directly, see the
+[two breaking changes in 1.1](https://cacaocanary.github.io/Canary-Framework/whats-new-1.1/).
 
-第一个稳定版本，沿用 0.10 引入的核心。自此公开 API 遵循语义化版本：2.0 之前不做破坏性变更，
-任何移除都至少提前一个次版本弃用。
+第一个稳定版本沿用 0.10 引入的核心，并为核心公开 API 确立了
+[兼容性约定](https://cacaocanary.github.io/Canary-Framework/zh/versioning/)。
+直接调用引擎的用户请注意 [1.1 的两处破坏性变更](https://cacaocanary.github.io/Canary-Framework/zh/whats-new-1.1/)。
 
 Upgrading from 0.10: replace `service.dep = Fake()` with `scope_of(service).provide(Dep, Fake())`,
 and iterate `scope.entered[phase].values()`. Upgrading from 0.9.x: see
