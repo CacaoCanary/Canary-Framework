@@ -10,10 +10,11 @@ from typing import Any, ClassVar
 
 from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
 from canary_framework.web.asgi.app.binding import Endpoint
+from canary_framework.web.asgi.app.middleware import USES, Chain, layers_of
 from canary_framework.web.asgi.app.routes import ROUTES, Route, marked
 
-#: 一个路径下的接口：HTTP 方法 -> （接口，按位置排列的路径参数名）。
-type _Methods = dict[str, tuple[Endpoint, tuple[str, ...]]]
+#: 一个路径下的接口：HTTP 方法 -> （接口，按位置排列的路径参数名，拦截链）。
+type _Methods = dict[str, tuple[Endpoint, tuple[str, ...], Chain]]
 
 
 class Router(Canary):
@@ -62,14 +63,28 @@ def collect(unit: Canary, prefix: str = "") -> Iterator[tuple[str, Route, Callab
     产出 *unit* 的接口，再递归产出它直接依赖的路由单元的接口，路径已带上逐层叠加的前缀。
     必须在 *unit* 的依赖都已就位之后调用——``@init`` 满足这一点。
     """
+    for path, route, call, _ in mounts(unit, prefix, layers_of(unit)):
+        yield path, route, call
+
+
+def mounts(
+    unit: Canary, prefix: str, inherited: Chain
+) -> Iterator[tuple[str, Route, Callable[..., Any], Chain]]:
+    """Bind a separate interception chain for each path through the router graph."""
+    for bound, _ in marked(unit, USES):
+        if not isinstance(bound, type) and not getattr(bound, ROUTES, ()):
+            raise DeclarationError(f"{bound.__qualname__}: @use() requires a route")
     for bound, routes in marked(unit, ROUTES):
+        chain = inherited + layers_of(unit, bound)
         for route in routes:
-            yield prefix + route.path or "/", route, bound
+            yield prefix + route.path or "/", route, bound, chain
     instances = scope_of(unit).instances
     for cls in deps_of(type(unit)):
         child = instances[cls]
         if isinstance(child, Router):
-            yield from collect(child, prefix + type(child).__canary_web_prefix__)
+            yield from mounts(
+                child, prefix + type(child).__canary_web_prefix__, inherited + layers_of(child)
+            )
 
 
 def parse(path: str) -> tuple[tuple[str | None, ...], tuple[str, ...]]:
@@ -124,7 +139,7 @@ class Table:
         self._static: dict[str, _Methods] = {}
         self._dynamic = _Node()
 
-    def add(self, path: str, route: Route, call: Callable[..., Any]) -> Endpoint:
+    def add(self, path: str, route: Route, call: Callable[..., Any], chain: Chain = ()) -> Endpoint:
         """Add one endpoint, and return it.
 
         :raises DeclarationError: 同一个方法与路径已经有接口，或方法的签名无法绑定。
@@ -148,7 +163,7 @@ class Table:
             raise DeclarationError(
                 f"{route.method} {path} is answered twice: by {taken} and by {endpoint.name}"
             )
-        methods[route.method] = (endpoint, names)
+        methods[route.method] = (endpoint, names, chain)
         self.endpoints.append(endpoint)
         return endpoint
 
