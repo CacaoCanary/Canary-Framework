@@ -8,7 +8,12 @@
 | `/docs` | Swagger UI |
 | `/redoc` | ReDoc |
 
-```python
+只想检查契约时无需开端口。安装 `canary-framework[app]`，运行下面的程序，看看 `/readers` 会公开哪些状态码。
+
+<!-- verify -->
+```python title="main.py"
+import asyncio
+
 from pydantic import BaseModel
 
 from canary_framework import dep
@@ -35,7 +40,28 @@ class Library(OpenAPI):
 
 
 app = Library()
+
+
+async def main():
+    await app.init()
+    schema = app.build_document()
+    create = schema["paths"]["/readers"]["post"]
+    print(schema["openapi"], create["operationId"])
+    print(*sorted(create["responses"]))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
+
+```text title="python main.py"
+3.1.0 createReader
+201 409 422
+```
+
+`201` 来自 `@post`，`422` 来自请求体校验。`409` 是作者用 `@operation` 声明的可能结果。
+删掉这个声明再运行，输出里就只剩下 `201 422`。要在重名时真正返回 `409`，还得自己编写检查逻辑。
+`build_document()` 在这里显式重新生成一份便于检查的字典，线上请求会读取初始化时缓存的版本。
 
 将以上内容保存为 `main.py`，在已安装 uvicorn 的环境里运行 `uvicorn main:app`。也可以让 [Server](server.md) 依赖 `Library`。应用在 `@init` 组装接口表后生成并缓存文档。若业务接口占用了以上某条路由，初始化时会报告冲突。
 

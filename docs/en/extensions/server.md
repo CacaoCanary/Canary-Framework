@@ -13,6 +13,58 @@ pip install "canary-framework[server]"
     Extensions may change in a minor release until they are declared stable; see
     [Versioning & Compatibility](../versioning.md#extensions).
 
+## When is the port available? {#port}
+
+Install the app, server and client with `pip install "canary-framework[web]" httpx`.
+The server binds to loopback and lets the OS choose an available port with `port = 0`.
+The program sends one HTTP request over a real socket and shuts down.
+
+<!-- verify -->
+```python title="local_server.py"
+import asyncio
+
+import httpx
+
+from canary_framework import dep
+from canary_framework.web.asgi.app import App, get
+from canary_framework.web.asgi.server import Server
+
+
+class Health(App):
+    @get("/ping")
+    async def ping(self) -> dict[str, bool]:
+        return {"ok": True}
+
+
+class Local(Server):
+    api = dep(Health)
+    host = "127.0.0.1"
+    port = 0
+
+
+async def main():
+    server = Local()
+    async with server:
+        print("bound:", server.port > 0)
+        async with httpx.AsyncClient(trust_env=False) as client:
+            response = await client.get(f"http://127.0.0.1:{server.port}/ping")
+            print(response.status_code, response.json())
+    print("after stop:", server.port)
+
+
+asyncio.run(main())
+```
+
+```text title="python local_server.py"
+bound: True
+200 {'ok': True}
+after stop: 0
+```
+
+Once the context opens, requests can reach the assigned port. After shutdown `port` returns
+to its declared value. Read it again after a restart. Use [ASGITransport](app.md#trace) for
+parameter binding tests. A real socket lets you test binding, listening and shutdown.
+
 ## Depending is serving
 
 ```python

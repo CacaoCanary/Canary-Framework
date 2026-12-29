@@ -3,6 +3,59 @@
 `Monitor` 是一个单元。让业务应用和管理服务器都依赖它，两边就能共用请求指标和同一张依赖图。
 它随 `canary-framework[app]` 提供。下面用到 [Server](server.md)，可以安装 `canary-framework[web]`。
 
+## 一次请求留下什么？ {#request-event}
+
+先看完成事件。连发两次请求，换掉图书编号，为每次请求传入一个可辨认的 ID。运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+
+<!-- verify -->
+```python title="watch_request.py"
+import asyncio
+
+import httpx
+
+from canary_framework import dep, init
+from canary_framework.web.asgi.app import App, Monitor, get
+
+
+class Books(App):
+    monitor = dep(Monitor)
+
+    @init
+    def instrument(self):
+        self.app = self.monitor.wrap(self.app)
+
+    @get("/books/{book_id}")
+    async def book(self, book_id: int) -> int:
+        return book_id
+
+
+async def main():
+    async with Books() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            events = []
+            app.monitor.observe(events.append)
+            for number in (7, 8):
+                headers = {"X-Request-ID": f"book-{number}"}
+                await client.get(f"/books/{number}", headers=headers)
+            for event in events:
+                print(event.request_id, event.method, event.route, event.status, event.outcome)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python watch_request.py"
+book-7 GET /books/{book_id} 200 ok
+book-8 GET /books/{book_id} 200 ok
+```
+
+用 `request_id` 找这一次请求的日志，用 `route` 统计同一接口的请求。
+如果把图书编号也作为指标标签，每借阅一本新书就可能多出一条时间序列。
+这里两条事件共用 `/books/{book_id}`，图书数量增长时，路由标签的数量保持不变。
+示例把事件放在列表里方便打印，常驻服务应把事件交给有容量限制的队列或日志系统。
+
 ## 分开业务端口与管理端口
 
 `wrap` 负责观察请求。要开放探针和指标，显式把 `management()` 交给另一个 ASGI 服务器。

@@ -1,0 +1,19 @@
+<fieldset class="cf-lab cf-timing">
+  <legend>{{ '调整两条分支的等待时间' if zh else 'Adjust the wait on each branch' }}</legend>
+  <div class="cf-delays" hidden>
+    {% for unit,value in [('Database',80), ('Cache',40)] %}
+      <label>{{ unit }} <input type="range" min="10" max="200" step="10" value="{{ value }}"><output>{{ value }} ms</output></label>
+    {% endfor %}
+  </div>
+  <div class="cf-time-row">
+    <strong>{{ '串行' if zh else 'Serial' }}</strong>
+    <div class="cf-track"><i></i><i></i></div>
+    <output>120 ms</output>
+  </div>
+  <div class="cf-time-row">
+    <strong>{{ '并行' if zh else 'Parallel' }}</strong>
+    <div class="cf-track cf-overlap"><i></i><i></i></div>
+    <output>80 ms</output>
+  </div>
+  <p>{{ '理想情况下可节省' if zh else 'Ideal saving' }} <b role="status">40 ms</b></p>
+</fieldset>

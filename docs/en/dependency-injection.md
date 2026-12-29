@@ -87,9 +87,22 @@ The state one run shares lives in a `Scope`. It is created by the **first unit t
 which is that graph's root; every other instance is constructed by the framework and registered
 into the same scope.
 
-**One instance per type per scope.** A diamond yields one shared instance:
+### How many copies of the configuration? {#sharing}
 
-```python
+Both `Left` and `Right` declare `dep(Config)`. Construct a second `Root` and you have four
+paths to a configuration object. Compare identity with `is` so equal values cannot fool us.
+
+<!-- verify -->
+```python title="scope.py"
+import asyncio
+
+from canary_framework import Canary, dep
+
+
+class Config(Canary):
+    pass
+
+
 class Left(Canary):
     config = dep(Config)
 
@@ -103,26 +116,34 @@ class Root(Canary):
     right = dep(Right)
 
 
-root = Root()
-await root.init()
-assert root.left.config is root.right.config      # the same object
+async def main():
+    async with Root() as a, Root() as b:
+        print("same root:", a.left.config is a.right.config)
+        print("two roots:", a.left.config is b.left.config)
+
+
+asyncio.run(main())
 ```
 
-**Two separately constructed roots are two unrelated graphs.** Even shared dependencies are
-distinct:
-
-```python
-a, b = Root(), Root()
-await a.init()
-await b.init()
-assert a.left is not b.left
-assert a.left.config is not b.left.config
+```text title="python scope.py"
+same root: True
+two roots: False
 ```
+
+Four paths lead to two instances. Both branches of `a` share one configuration and `b` gets
+its own. With a pool, this avoids opening a second pool inside one graph. Tests can each
+start a separate root. Even on the same event loop, those roots keep their pools separate.
+
+Using the type as a key has a cost. Naming two `dep(Database)` attributes `primary` and
+`replica` gives you the same instance twice. For a fixed pair, declare [two subclasses](patterns.md#several-instances-of-one-kind).
+For a dynamic number of tenants, one unit can own and close a collection of pools keyed by tenant.
+
+Try the next fragment inside `async with`, replacing `root` with `a`.
 
 Use `scope_of()` to inspect a scope:
 
 ```python
-from canary_framework import scope_of
+from canary_framework import scope_of, start
 
 scope = scope_of(root)
 scope.instances          # type -> instance

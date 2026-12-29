@@ -8,7 +8,14 @@
 
 下面的应用允许查询订单。进入维护时，写接口拒绝新请求，查询接口继续服务。
 
-```python
+运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+
+<!-- verify -->
+```python title="maintenance.py"
+import asyncio
+
+import httpx
+
 from canary_framework import Canary, dep
 from canary_framework.web.asgi.app import (
     App, CallNext, Connection, Guard, HTTPError, Middleware,
@@ -52,7 +59,30 @@ class Orders(Router, prefix="/orders"):
 class Api(App):
     stamp = dep(Stamp)
     orders = dep(Orders)
+
+
+async def main():
+    async with Api() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            app.orders.writable.gate.accepting = False
+            read = await client.get("/orders")
+            write = await client.post("/orders")
+            print(read.status_code, read.headers["x-service"])
+            print(write.status_code, write.headers["retry-after"])
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
+
+```text title="python maintenance.py"
+200 orders
+503 30
+```
+
+读请求经过 `Stamp`，它在响应返回时补上了服务名。写请求触发 `Writable` 抛错，
+`await call_next(request)` 后面的普通语句不会执行。这里的 `30` 由拦截器写入 `Retry-After`，单位是秒。
 
 在 `async with Api() as api` 中设置 `api.orders.writable.gate.accepting = False`，
 此时即使 POST 的请求体缺失，也会先得到 503。把 `@use(Writable)` 移到 `Orders`

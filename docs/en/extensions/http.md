@@ -4,12 +4,19 @@
 
 `await request.body()` reads and caches the complete body. Iterate over `request.stream()` to process chunks directly.
 
-```python
+Character counts and byte counts can differ. Set a small limit of six bytes and see which character crosses it. Run `pip install "canary-framework[app]" httpx` for this example.
+
+<!-- verify -->
+```python title="count_bytes.py"
+import asyncio
+
+import httpx
+
 from canary_framework.web.asgi.app import App, Request, post
 
 
 class Uploads(App):
-    max_body_size = 32 * 1024 * 1024
+    max_body_size = 6
 
     @post("/count")
     async def count(self, request: Request) -> int:
@@ -17,7 +24,30 @@ class Uploads(App):
         async for chunk in request.stream():
             size += len(chunk)
         return size
+
+
+async def main():
+    async with Uploads() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            ok = await client.post("/count", content="你好".encode())
+            print(ok.status_code, ok.json())
+            large = await client.post("/count", content="你好呀".encode())
+            print(large.status_code)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
+
+```text title="python count_bytes.py"
+200 6
+413
+```
+
+Each of these characters takes three bytes in UTF-8. Two fit exactly and a third exceeds the limit.
+Counting chunks avoids holding the entire payload. Choose `body()` if later code needs another read
+and you can afford to cache the whole body.
 
 - `max_body_size` counts bytes as they arrive and raises `HTTPError(413)` when the limit is exceeded. With `None`, ordinary bodies are unbounded and forms retain their separate default limit. Set an explicit limit on the application to cap large requests.
 - A stream is single-use. Calling `body()` first makes the bytes replayable. Reading raw bytes after consuming the stream or parsing a form raises `RuntimeError`.

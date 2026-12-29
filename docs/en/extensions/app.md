@@ -1,3 +1,7 @@
+---
+lab: request
+---
+
 # Web application
 
 `canary_framework.web.asgi.app` is a small web framework: routers are units, the application
@@ -12,6 +16,85 @@ pip install "canary-framework[web]"        # the application + this framework's 
 Use `dep()` for application units and [`Inject`](injection.md) for resources owned by one request
 or WebSocket connection. The `[app]` extra includes [file uploads](http.md),
 [middleware and guards](middleware.md), [OpenAPI](openapi.md) and [observability](observability.md).
+
+## Which check runs first? {#trace}
+
+A visitor asks for `/books/x`. The book ID should be an integer and the visitor lacks a
+membership. Should the app report the invalid ID or deny access first? Select a request
+and see where the decision happens.
+
+<!-- canary-trace -->
+
+### Send three requests without opening a port
+
+Run `pip install "canary-framework[app]" httpx` and save the program as `requests_demo.py`.
+Here `httpx` is a test client that calls the ASGI application directly. The `async with`
+block manages startup and cleanup. A header illustrates ordering. In a real app, verify
+the caller's credentials.
+
+<!-- verify -->
+```python title="requests_demo.py"
+import asyncio
+from typing import Annotated
+
+import httpx
+
+from canary_framework import dep
+from canary_framework.web.asgi.app import App, Connection, Guard, Inject, get, use
+
+
+class Member(Guard):
+    async def check(self, connection: Connection) -> bool:
+        return connection.headers.get("x-member") == "yes"
+
+
+def language() -> str:
+    print("provider")
+    return "en"
+
+
+class LibraryApi(App):
+    member = dep(Member)
+
+    @get("/books/{book_id}")
+    @use(Member)
+    async def book(
+        self, book_id: int, lang: Annotated[str, Inject(language)]
+    ) -> dict[str, object]:
+        return {"id": book_id, "lang": lang}
+
+
+async def main() -> None:
+    async with LibraryApi() as api:
+        transport = httpx.ASGITransport(app=api)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for path, member in [("7", "yes"), ("x", "yes"), ("x", "no")]:
+                r = await client.get(f"/books/{path}", headers={"x-member": member})
+                data = r.json()
+                if r.status_code == 422:
+                    data = data["detail"][0]["loc"]
+                print(r.status_code, data)
+
+
+asyncio.run(main())
+```
+
+```text title="python requests_demo.py"
+provider
+200 {'id': 7, 'lang': 'en'}
+422 ['path', 'book_id']
+403 {'detail': 'Forbidden'}
+```
+
+Only one line says `provider`. The first request passes both checks and the handler sees an
+integer. The second fails validation. We print just the error location. The last request
+uses the same invalid path, but `Member` rejects it before validation. Try replacing the
+last `"x"` with `"7"`. The response is still `403`.
+
+**Order affects cost.** A [guard](middleware.md) can reject a request before reading the
+body, but it sees raw path parameters. Put a query that needs validated business fields
+in a [provider](injection.md) so invalid input never checks out a connection.
+Wrap the app with [Monitor](observability.md) to count rejected requests too.
 
 ## Who serves it
 
@@ -41,7 +124,11 @@ uvicorn main:app --reload
     Extensions may change in a minor release until they are declared stable; see
     [Versioning & Compatibility](../versioning.md#extensions).
 
-## A complete example
+## Composing a library router {#a-complete-example}
+
+This **structural sketch** assumes the project supplies `ReaderService`, `LoanApi`, the domain
+models and errors. Follow `dep()` from `Gateway.library` to `ReaderApi.show`. Each prefix
+contributes to the final path, `/api/readers/{reader_id}`.
 
 ```python
 import asyncio

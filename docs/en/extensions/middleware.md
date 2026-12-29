@@ -9,7 +9,14 @@ Declaring a dependency alone does not activate it.
 
 This application allows reads and rejects new writes when the gate closes.
 
-```python
+Run `pip install "canary-framework[app]" httpx` for this example.
+
+<!-- verify -->
+```python title="maintenance.py"
+import asyncio
+
+import httpx
+
 from canary_framework import Canary, dep
 from canary_framework.web.asgi.app import (
     App, CallNext, Connection, Guard, HTTPError, Middleware,
@@ -53,7 +60,31 @@ class Orders(Router, prefix="/orders"):
 class Api(App):
     stamp = dep(Stamp)
     orders = dep(Orders)
+
+
+async def main():
+    async with Api() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            app.orders.writable.gate.accepting = False
+            read = await client.get("/orders")
+            write = await client.post("/orders")
+            print(read.status_code, read.headers["x-service"])
+            print(write.status_code, write.headers["retry-after"])
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
+
+```text title="python maintenance.py"
+200 orders
+503 30
+```
+
+The read returns through `Stamp`, which adds the service name. The write raises inside
+`Writable`. Statements following `await call_next(request)` are skipped on this path.
+The guard supplies a `Retry-After` value of 30 seconds.
 
 Inside `async with Api() as api`, set `api.orders.writable.gate.accepting = False`.
 Even a POST missing its body will receive 503 before validation. To cover every endpoint in

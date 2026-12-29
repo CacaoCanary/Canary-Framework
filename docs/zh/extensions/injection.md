@@ -6,8 +6,14 @@
 
 ## 提供者与依赖关系
 
-```python
+接口和 `greeting` 都要读取语言。连发两次请求，数一数 `Language` 实际调用几次。运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+
+<!-- verify -->
+```python title="languages.py"
+import asyncio
 from typing import Annotated
+
+import httpx
 
 from canary_framework import Canary, dep
 from canary_framework.web.asgi.app import App, Inject, Request, get
@@ -15,7 +21,9 @@ from canary_framework.web.asgi.app import App, Inject, Request, get
 
 class Language(Canary):
     def __call__(self, request: Request) -> str:
-        return request.headers.get("accept-language", "zh")
+        lang = request.headers.get("accept-language", "zh")
+        print("resolve", lang)
+        return lang
 
 
 async def greeting(language: Annotated[str, Inject(Language)]) -> str:
@@ -33,6 +41,27 @@ class Site(App):
         language: Annotated[str, Inject(Language)],
     ) -> dict[str, str]:
         return {"message": f"{text}, {name}", "language": language}
+
+
+async def main():
+    async with Site() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for lang in ("zh", "en"):
+                headers = {"accept-language": lang}
+                response = await client.get("/welcome/Ada", headers=headers)
+                print(response.json()["message"])
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python languages.py"
+resolve zh
+你好, Ada
+resolve en
+Hello, Ada
 ```
 
 `Language` 由应用管理，`Language.__call__` 在一次请求中只调用一次。接口和
