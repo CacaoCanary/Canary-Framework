@@ -36,6 +36,7 @@ LAYERS = {
     "web.asgi.protocol": 7,
     "web.asgi": 8,
     "web.asgi.server": 9,
+    "web.asgi.app.sync": 9,
     "web.asgi.app.injection": 9,
     "web.asgi.app.forms": 9,
     "web.asgi.app.http": 9,

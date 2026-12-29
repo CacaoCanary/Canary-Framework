@@ -22,8 +22,8 @@
 - :class:`App` 是应用单元，它自己就是一个 ASGI 应用：交给本包的服务器单元，或任何别的 ASGI
   服务器（``uvicorn main:app``）。
 - :class:`Router` 是带路由的单元，``dep()`` 一个路由单元即把它挂到自己之下。
-- ``get`` / ``post`` / ``put`` / ``patch`` / ``delete`` 标记方法为接口。形参按名字与注解绑定：
-  路径参数、``body``、:class:`Request`，其余是查询参数；校验用 pydantic。
+- ``get`` / ``post`` / ``put`` / ``patch`` / ``delete`` / ``head`` / ``options`` 标记方法为接口。
+  形参按名字与注解绑定，也可用 ``Annotated`` 显式指定来源，校验用 pydantic。
 - :class:`Response` 与 :class:`HTTPError` 用来自己决定应答；``error`` 标记应用单元上处理某类
   异常的方法。
 - ``websocket`` 标记 WebSocket 接口，连接是一个 :class:`WebSocket`；对端离开时收发抛出
@@ -37,18 +37,17 @@
 
 from canary_framework.web.asgi.app.app import App
 from canary_framework.web.asgi.app.binding import Endpoint, Param
+from canary_framework.web.asgi.app.forms import FormData, UploadFile
 from canary_framework.web.asgi.app.http import (
     ClientDisconnect,
     Connection,
     EventStream,
     FileResponse,
-    FormData,
     Headers,
     HTTPError,
     Request,
     Response,
     ServerSentEvent,
-    UploadFile,
 )
 from canary_framework.web.asgi.app.injection import Inject
 from canary_framework.web.asgi.app.middleware import CallNext, Guard, Middleware, SocketNext, use

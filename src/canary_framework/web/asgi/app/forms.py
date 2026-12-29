@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
-from functools import partial
+from collections.abc import AsyncIterator, Iterator, Mapping
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qsl
+
+from canary_framework.web.asgi.app.sync import run_sync
 
 _SPOOL_SIZE = 1024 * 1024
 _MAX_HEADERS = 16 * 1024
@@ -21,21 +21,6 @@ class FormError(ValueError):
     def __init__(self, status: int, detail: str) -> None:
         self.status = status
         super().__init__(detail)
-
-
-async def _io[T](operation: Callable[[], T]) -> T:
-    """Wait for a worker to stop using a file before another task closes it."""
-    task = asyncio.create_task(asyncio.to_thread(operation))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # 取消等待并不会停止线程。文件还在写时先等它退出，才可以关闭。
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-        raise
 
 
 class UploadFile:
@@ -60,16 +45,16 @@ class UploadFile:
 
     async def read(self, size: int = -1) -> bytes:
         """Read up to *size* bytes, or all remaining bytes when omitted."""
-        return await _io(lambda: self._file.read(size))
+        return await run_sync(self._file.read, size)
 
     async def seek(self, offset: int) -> int:
         """Seek to a byte offset from the beginning."""
-        return await _io(lambda: self._file.seek(offset))
+        return await run_sync(self._file.seek, offset)
 
     async def close(self) -> None:
         """Release storage early. The request will also close files automatically."""
         if not self.closed:
-            await _io(self._file.close)
+            await run_sync(self._file.close)
 
 
 class FormData(Mapping[str, str | UploadFile]):
@@ -151,7 +136,7 @@ async def parse_form(
     )
     try:
         async for chunk in stream:
-            await _io(partial(parser.write, chunk))
+            await run_sync(parser.write, chunk)
         parser.finalize()
         # python-multipart 的 finalize 不检查末尾分隔符。
         if not parts.complete:

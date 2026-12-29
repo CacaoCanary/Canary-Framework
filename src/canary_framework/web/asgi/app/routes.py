@@ -113,7 +113,7 @@ def websocket(path: Any = "", /) -> Any:
             async for message in socket:
                 await socket.send(message)
 
-    路径的写法与 HTTP 接口相同；形参也一样绑定（路径参数、查询参数），注解为 ``WebSocket``
+    路径的写法与 HTTP 接口相同；形参也一样绑定（路径参数、查询参数、请求头和 Cookie），注解为 ``WebSocket``
     的形参是连接本身。方法必须是 ``async def``，没有请求体，返回值被忽略。
 
     :param path: 相对所在单元前缀的路径，``""`` 或以 ``/`` 开头。

@@ -70,7 +70,7 @@ class App(Canary):
 
     #: 被服务器单元服务时应答的路径前缀。请求按最长前缀分发，应用看到的仍是完整路径。
     path: str = "/"
-    #: HTTP 请求体的字节上限。None 保留旧行为，只有表单解析有默认上限。
+    #: HTTP 请求体的字节上限。None 时仅表单解析有默认上限。
     max_body_size: int | None = None
     #: 处理请求的 ASGI 应用，``@init`` 之后可用。可以在子类的 ``@init`` 里包上中间件。
     app: Application
@@ -224,7 +224,10 @@ class _Web:
         if hit is None:
 
             async def not_allowed(_: Request) -> Response:
-                raise HTTPError(405, headers={"allow": ", ".join(sorted(methods))})
+                allowed = set(methods)
+                if "GET" in allowed:
+                    allowed.add("HEAD")
+                raise HTTPError(405, headers={"allow": ", ".join(sorted(allowed))})
 
             return await answer(request, self._outer, not_allowed)
         endpoint, names, chain = hit

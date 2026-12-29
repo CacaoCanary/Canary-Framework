@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 import httpx
 import pytest
-import websockets
+from websockets.asyncio.client import connect
 
 from canary_framework import Canary, DeclarationError, dep, init
 from canary_framework.web.asgi.app import (
@@ -115,7 +115,7 @@ async def test_guard_then_injection_then_stream_and_metrics_over_real_connection
             assert response.text == "data: dev/91\n\ndata: report\n\n"
             assert response.headers["x-request-id"] == "report"
 
-        async with websockets.connect(
+        async with connect(
             f"ws://127.0.0.1:{server.port}/teams/92",
             additional_headers={**headers, "X-Request-ID": "chat"},
         ) as socket:

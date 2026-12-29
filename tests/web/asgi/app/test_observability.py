@@ -11,8 +11,7 @@ import pytest
 
 from canary_framework import Canary, Phase, dep, enter, init, leave, start, stop
 from canary_framework.web.asgi import Application
-from canary_framework.web.asgi.app import App, Request, get
-from canary_framework.web.asgi.app.observability import Monitor, RequestEvent, request_id
+from canary_framework.web.asgi.app import App, Monitor, Request, RequestEvent, get, request_id
 from canary_framework.web.asgi.server import Server
 
 pytestmark = pytest.mark.integration

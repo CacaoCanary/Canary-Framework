@@ -57,16 +57,6 @@ class Router(Canary):
         cls.__canary_web_prefix__ = prefix
 
 
-def collect(unit: Canary, prefix: str = "") -> Iterator[tuple[str, Route, Callable[..., Any]]]:
-    """Yield *unit*'s endpoints, then those of every router it depends on, recursively.
-
-    产出 *unit* 的接口，再递归产出它直接依赖的路由单元的接口，路径已带上逐层叠加的前缀。
-    必须在 *unit* 的依赖都已就位之后调用——``@init`` 满足这一点。
-    """
-    for path, route, call, _ in mounts(unit, prefix, layers_of(unit)):
-        yield path, route, call
-
-
 def mounts(
     unit: Canary, prefix: str, inherited: Chain
 ) -> Iterator[tuple[str, Route, Callable[..., Any], Chain]]:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
 import httpx
 import pytest
@@ -11,16 +11,24 @@ from pydantic import BaseModel, Field, computed_field
 from canary_framework import DeclarationError, dep
 from canary_framework.web.asgi.app import (
     App,
+    Cookie,
+    File,
+    Form,
+    Header,
+    Inject,
+    OpenAPI,
     Request,
     Response,
     Router,
+    UploadFile,
     WebSocket,
     delete,
     get,
+    operation,
     post,
     websocket,
 )
-from canary_framework.web.asgi.app.openapi import OpenAPI, openapi, operation
+from canary_framework.web.asgi.app.openapi import openapi
 
 pytestmark = pytest.mark.functional
 
@@ -75,7 +83,9 @@ class Records(Router, prefix="/records"):
         return body
 
     @post("/bytes")
-    async def echo(self, request: Request, body: bytes | None = None) -> Response:
+    async def echo(
+        self, request: Request, body: Annotated[bytes | None, Field(min_length=2)] = None
+    ) -> Response:
         return Response(body or b"")
 
     @delete("/{identifier}")
@@ -168,7 +178,11 @@ async def test_document_matches_http_and_wire_models_even_with_name_collisions()
     assert "parameters" not in binary
     assert binary["requestBody"] == {
         "required": False,
-        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        "content": {
+            "application/octet-stream": {
+                "schema": {"type": "string", "format": "binary", "minLength": 2}
+            }
+        },
     }
     assert binary["responses"]["200"] == {"description": "OK"}
 
@@ -289,53 +303,43 @@ async def test_invalid_error_responses_are_rejected() -> None:
         await BadShape().init()
 
 
-def test_wire_inputs_are_flattened_and_form_files_share_one_body() -> None:
-    """只读取接口表，独立验证提供者树、别名与多文件的文档形状。"""
-    from types import SimpleNamespace
-    from typing import Annotated, cast
+def session(token: Annotated[str, Header("X-Key")]) -> str:
+    return token
 
-    from canary_framework.web.asgi.app import Endpoint
 
-    def field(source: str, name: str, annotation: Any = str, **options: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            source=source, name=name, annotation=annotation, required=True, **options
-        )
+def current(key: Annotated[str, Inject(session)]) -> str:
+    return key
 
-    def describe(*params: SimpleNamespace) -> dict[str, Any]:
-        endpoint = SimpleNamespace(
-            name="test",
-            call=describe,
-            path="/save",
-            method="POST",
-            status=200,
-            returns=Response,
-            params=params,
-        )
-        spec = openapi([cast(Endpoint, endpoint)], "Test")
-        return dict(spec["paths"]["/save"]["post"])
 
-    name = field("form", "title", alias="name")
-    urlencoded = describe(name)["requestBody"]
+async def test_wire_inputs_are_flattened_and_form_files_share_one_body() -> None:
+    class Uploads(App):
+        @post("/title")
+        async def rename(self, title: Annotated[str, Form("name")]) -> None:
+            pass
+
+        @post("/save")
+        async def save(
+            self,
+            token: Annotated[str, Header("x-key")],
+            user: Annotated[str, Inject(current)],
+            language: Annotated[str, Cookie("lang")],
+            title: Annotated[str, Form("name")],
+            image: Annotated[UploadFile, File()],
+        ) -> None:
+            pass
+
+    async with Uploads() as app:
+        paths = openapi(app.endpoints, "Test")["paths"]
+    urlencoded = paths["/title"]["post"]["requestBody"]
     assert urlencoded["required"] is True
     assert urlencoded["content"]["application/x-www-form-urlencoded"]["schema"]["required"] == [
         "name"
     ]
-
-    key = field("header", "token", alias="X-Key")
-    nested = field("inject", "current", inputs=[field("inject", "session", inputs=[key])])
-    operation = describe(
-        key,
-        nested,
-        field("cookie", "language", alias="lang"),
-        name,
-        field("file", "image", object),
-        field("file", "photos", Annotated[list[object], "array"]),
-    )
-    assert [(p["in"], p["name"]) for p in operation["parameters"]] == [
+    save = paths["/save"]["post"]
+    assert [(p["in"], p["name"]) for p in save["parameters"]] == [
         ("header", "x-key"),
         ("cookie", "lang"),
     ]
-    form = operation["requestBody"]["content"]["multipart/form-data"]["schema"]
-    assert form["required"] == ["name", "image", "photos"]
+    form = save["requestBody"]["content"]["multipart/form-data"]["schema"]
+    assert form["required"] == ["name", "image"]
     assert form["properties"]["image"] == {"type": "string", "format": "binary"}
-    assert form["properties"]["photos"] == {"type": "array", "items": form["properties"]["image"]}

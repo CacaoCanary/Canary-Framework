@@ -20,6 +20,7 @@ from canary_framework.test import running, unit
 from canary_framework.web.asgi import Application
 from canary_framework.web.asgi.app import (
     App,
+    ClientDisconnect,
     HTTPError,
     Request,
     Response,
@@ -30,7 +31,6 @@ from canary_framework.web.asgi.app import (
     post,
     put,
 )
-from canary_framework.web.asgi.app.http import ClientDisconnect
 from canary_framework.web.asgi.server import Server
 
 pytestmark = pytest.mark.functional
@@ -188,7 +188,7 @@ async def test_a_path_nobody_answers_is_404(http: httpx.AsyncClient) -> None:
 async def test_a_method_nobody_answers_is_405_and_says_which_are(http: httpx.AsyncClient) -> None:
     response = await http.patch("/api/readers/7")
     assert response.status_code == 405
-    assert response.headers["allow"] == "DELETE, GET, PUT"
+    assert response.headers["allow"] == "DELETE, GET, HEAD, PUT"
 
 
 async def test_head_is_answered_by_get(http: httpx.AsyncClient) -> None:

@@ -217,7 +217,7 @@ async def test_short_circuit_and_native_asgi_wrapper_apply_to_fallbacks() -> Non
         for uri in ("/test", "/not-found"):
             assert (await http.post(uri, headers={"x-cache": "yes"})).text == "hit"
         assert (await http.get("/not-found")).status_code == 404
-        assert (await http.post("/test")).headers["allow"] == "GET"
+        assert (await http.post("/test")).headers["allow"] == "GET, HEAD"
 
 
 async def test_websocket_guards_and_middleware_wrap_handshake_and_endpoint() -> None:

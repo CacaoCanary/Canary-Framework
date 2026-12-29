@@ -26,10 +26,9 @@ from urllib.parse import parse_qs, quote
 
 from pydantic_core import to_json
 
-from canary_framework.web.asgi.app.forms import FormData as FormData
-from canary_framework.web.asgi.app.forms import FormError, parse_form
-from canary_framework.web.asgi.app.forms import UploadFile as UploadFile
+from canary_framework.web.asgi.app.forms import FormData, FormError, parse_form
 from canary_framework.web.asgi.app.injection import Resources
+from canary_framework.web.asgi.app.sync import run_sync
 
 type _Message = MutableMapping[str, Any]
 type _Receive = Callable[[], Awaitable[_Message]]
@@ -46,7 +45,7 @@ _FORM_LIMIT = 16 * 1024 * 1024
 class Headers(MutableMapping[str, str]):
     """Case-insensitive headers preserving every occurrence on the wire.
 
-    按名字赋值覆盖同名头，add 追加一条，getlist 读取每一条。单值读取兼容原有的合并语义。
+    按名字赋值覆盖同名头，add 追加一条，getlist 读取每一条。单值读取时合并同名头，Set-Cookie 取最后一条。
     """
 
     def __init__(self, fields: _Fields | None = None) -> None:
@@ -173,7 +172,7 @@ class Connection(Resources):
     def query(self) -> Mapping[str, list[str]]:
         """Query parameters, including empty and repeated values."""
         if self._query is None:
-            raw = self.scope["query_string"].decode("latin-1")
+            raw = self.scope.get("query_string", b"").decode("latin-1")
             self._query = parse_qs(raw, keep_blank_values=True)
         return self._query
 
@@ -436,7 +435,7 @@ class FileResponse(Response):
     @staticmethod
     async def _chunks(path: Path, size: int) -> AsyncIterator[bytes]:
         with path.open("rb") as file:
-            while chunk := await asyncio.to_thread(file.read, size):
+            while chunk := await run_sync(file.read, size):
                 yield chunk
 
 

@@ -13,8 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from html import escape
 from http import HTTPStatus
-from types import UnionType
-from typing import Annotated, Any, ClassVar, Union, get_args, get_origin
+from typing import Any, ClassVar, get_origin
 
 from pydantic import TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode
@@ -24,6 +23,7 @@ from canary_framework.core import DeclarationError, init
 from canary_framework.web.asgi.app.app import App
 from canary_framework.web.asgi.app.binding import Endpoint, Param
 from canary_framework.web.asgi.app.http import Response
+from canary_framework.web.asgi.app.params import base_type, non_nullable
 from canary_framework.web.asgi.app.routes import WEBSOCKET, get
 
 __all__ = ["OpenAPI", "openapi", "operation"]
@@ -118,27 +118,16 @@ def _inputs(params: Iterable[Param]) -> Iterator[Param]:
     """Iterate the public inputs, including those consumed by providers."""
     for param in params:
         if param.source == "inject":
-            yield from _inputs(getattr(param, "inputs", ()))
+            yield from _inputs(param.inputs)
         elif param.source not in ("request", "websocket"):
             yield param
-
-
-def _inner(annotation: Any) -> Any:
-    """Unwrap Annotated and Optional for the two binary wire formats."""
-    if get_origin(annotation) is Annotated:
-        return _inner(get_args(annotation)[0])
-    if get_origin(annotation) in (Union, UnionType):
-        rest = [item for item in get_args(annotation) if item is not type(None)]
-        if len(rest) == 1:
-            return _inner(rest[0])
-    return annotation
 
 
 def _request(params: Iterable[Param], schemas: _Schemas) -> _JSON:
     """Group ordinary parameters, JSON bodies and form parts by wire name."""
     selected: dict[tuple[str, str], Param] = {}
     for param in _inputs(params):
-        name = getattr(param, "alias", None) or param.name
+        name = param.alias
         if param.source == "header":
             name = name.lower()
         key = param.source, name
@@ -150,15 +139,17 @@ def _request(params: Iterable[Param], schemas: _Schemas) -> _JSON:
     required = []
     multipart = False
     for (source, name), param in selected.items():
-        inner = _inner(param.annotation)
+        present = non_nullable(param.annotation)
+        inner = base_type(present)
         raw = source == "body" and inner is bytes
-        if source == "file" or raw:
+        if source == "file":
             schema: _JSON = {"type": "string", "format": "binary"}
             if get_origin(inner) is list:
                 schema = {"type": "array", "items": schema}
         else:
-            schema = schemas.add(param.annotation)
-            if not param.required and source != "path":
+            # 原始字节流可省略，但在线上传输时没有 JSON null 这种取值。
+            schema = schemas.add(present if raw else param.annotation)
+            if not param.required and source != "path" and not raw:
                 schema["default"] = to_jsonable_python(param.default)
 
         if source == "body":

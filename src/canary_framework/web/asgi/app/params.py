@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, Any, ClassVar, get_args, get_origin
+from types import UnionType
+from typing import Annotated, Any, ClassVar, Union, get_args, get_origin
 
 from canary_framework.core import DeclarationError
 
@@ -80,3 +81,20 @@ def split_source(annotation: Any, where: str) -> tuple[Any, Source | None]:
         raise DeclarationError(f"{where}: multiple parameter sources")
     rest = [item for item in metadata if not isinstance(item, Source)]
     return (Annotated[base, *rest] if rest else base), sources[0]
+
+
+def base_type(annotation: Any) -> Any:
+    """Read the type beneath Annotated without changing the validation schema."""
+    return get_args(annotation)[0] if get_origin(annotation) is Annotated else annotation
+
+
+def non_nullable(annotation: Any) -> Any:
+    """Remove None from an optional type while retaining its validation metadata."""
+    if get_origin(annotation) is Annotated:
+        base, *metadata = get_args(annotation)
+        return Annotated[non_nullable(base), *metadata]
+    if get_origin(annotation) in (Union, UnionType):
+        rest = [item for item in get_args(annotation) if item is not type(None)]
+        if len(rest) == 1:
+            return rest[0]
+    return annotation

@@ -84,7 +84,7 @@ class Api(App):
         return ids
 
     @post("/echo")
-    async def echo(self, content: Annotated[bytes, Body()]) -> Response:
+    async def echo(self, content: Annotated[bytes, Body(), Field(min_length=2)]) -> Response:
         return Response(content)
 
     @head("/echo")
@@ -165,6 +165,7 @@ async def test_selected_response_validation_and_body_limit() -> None:
         httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client,
     ):
         assert (await client.post("/echo", content=b"raw")).content == b"raw"
+        assert (await client.post("/echo", content=b"x")).status_code == 422
         assert (await client.post("/echo", content=b"x" * 4097)).status_code == 413
         assert (await client.head("/echo")).headers["content-length"] == "5"
         assert (await client.options("/echo")).headers["allow"] == "HEAD, POST, OPTIONS"
@@ -174,23 +175,52 @@ async def test_selected_response_validation_and_body_limit() -> None:
         assert failed.json() == {"detail": "Internal Server Error"}
 
 
+class Multiple(App):
+    @post
+    async def handler(self, arg: Annotated[str, Header(), Query()]) -> None: ...
+
+
+class Conflict(App):
+    @post
+    async def handler(self, arg: Annotated[str, Header(), Inject(account)]) -> None: ...
+
+
+class BadPath(App):
+    @post
+    async def handler(self, arg: Annotated[str, Path("bad")]) -> None: ...
+
+
+class BadFile(App):
+    @post
+    async def handler(self, arg: Annotated[bytes, File()]) -> None: ...
+
+
+class Mixed(App):
+    @post
+    async def handler(self, body: bytes, arg: Annotated[str, Form()]) -> None: ...
+
+
+class Duplicate(App):
+    @post
+    async def handler(self, body: bytes, arg: Annotated[str, Body()]) -> None: ...
+
+
 @pytest.mark.parametrize(
-    ("params", "reason"),
+    ("app", "reason"),
     [
-        ("arg: Annotated[str, Header(), Query()]", "multiple parameter sources"),
-        ("arg: Annotated[str, Header(), Inject(account)]", "conflicting sources"),
-        ("arg: Annotated[str, Path('bad')]", "invalid path"),
-        ("arg: Annotated[bytes, File()]", "UploadFile"),
-        ("body: bytes, arg: Annotated[str, Form()]", "conflicting request body"),
-        ("body: bytes, arg: Annotated[str, Body()]", "conflicting request body"),
+        (Multiple, "multiple parameter sources"),
+        (Conflict, "conflicting sources"),
+        (BadPath, "invalid path"),
+        (BadFile, "UploadFile"),
+        (Mixed, "conflicting request body"),
+        (Duplicate, "conflicting request body"),
     ],
 )
-async def test_invalid_combinations_are_detected_before_serving(params: str, reason: str) -> None:
-    namespace = dict(globals())
-    exec(f"async def handler(self, {params}) -> None: pass", namespace)
-    cls = type("Invalid", (App,), {"handler": post(namespace["handler"])})
+async def test_invalid_combinations_are_detected_before_serving(
+    app: type[App], reason: str
+) -> None:
     with pytest.raises(DeclarationError, match=reason):
-        await cls().init()
+        await app().init()
 
 
 async def test_invalid_return_type_and_socket_form_are_rejected() -> None:

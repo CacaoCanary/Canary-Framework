@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
-import types
 import typing
 from collections.abc import Callable
 from typing import Any
@@ -16,10 +15,12 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
-from canary_framework.web.asgi.app.http import HTTPError, Request, Response, UploadFile
-from canary_framework.web.asgi.app.injection import Inject, Lifetime, provide, run_sync
-from canary_framework.web.asgi.app.params import split_source
+from canary_framework.web.asgi.app.forms import UploadFile
+from canary_framework.web.asgi.app.http import HTTPError, Request, Response
+from canary_framework.web.asgi.app.injection import Inject, Lifetime, provide
+from canary_framework.web.asgi.app.params import base_type, non_nullable, split_source
 from canary_framework.web.asgi.app.routes import WEBSOCKET, Route
+from canary_framework.web.asgi.app.sync import run_sync
 from canary_framework.web.asgi.app.websocket import WebSocket
 
 _MISSING: Any = inspect.Parameter.empty
@@ -34,8 +35,8 @@ class Param:
 
     :ivar name: 形参名。
     :ivar alias: 外部参数名，默认与形参名一致。
-    :ivar source: ``"path"``、``"query"``、``"body"``、``"request"``（请求对象本身）或
-        ``"websocket"``（连接本身）、``"inject"``（提供者）。
+    :ivar source: 输入来源（path、query、header、cookie、body、form、file），
+        或 request（请求对象）、websocket（连接对象）、inject（提供者）。
     :ivar inputs: 注入参数的提供者所需的形参，普通参数为空元组。
     :ivar annotation: 形参的注解；没有写注解时是 ``str``（``body`` 是 ``Any``）。
     :ivar default: 默认值；没有默认值时是 ``inspect.Parameter.empty``。
@@ -44,7 +45,6 @@ class Param:
     __slots__ = (
         "_many",
         "_provider",
-        "_raw",
         "_validate",
         "alias",
         "annotation",
@@ -72,9 +72,8 @@ class Param:
         self._provider = provider
         if source in ("request", "websocket", "inject"):
             return
-        inner = _unwrap(_base(annotation))
+        inner = base_type(non_nullable(annotation))
         self._many = typing.get_origin(inner) in _MANY or inner in _MANY
-        self._raw = source == "body" and inner is bytes
         if source == "file":
             if inner is not UploadFile and inner != list[UploadFile]:
                 raise DeclarationError(f"{where}: {name} expects UploadFile or list[UploadFile]")
@@ -83,7 +82,11 @@ class Param:
             adapter = TypeAdapter(annotation)
         except Exception as exc:
             raise DeclarationError(f"{where}: cannot validate {name}: {annotation!r}") from exc
-        self._validate = adapter.validate_json if source == "body" else adapter.validate_python
+        self._validate = (
+            adapter.validate_json
+            if source == "body" and inner is not bytes
+            else adapter.validate_python
+        )
 
     @property
     def inputs(self) -> tuple[Param, ...]:
@@ -107,7 +110,8 @@ class Endpoint:
 
     一个绑定方法，连同"怎样从请求调用它"的计划。形参按以下顺序归类：
 
-    标有 ``Inject`` 的参数由提供者给出，提供者自身的参数沿用下面的规则。
+    标有 ``Inject`` 的参数由提供者给出。接口和提供者都可通过 ``Annotated`` 指定来源。
+    未标记时按下列规则推断。
 
     1. 注解是 :class:`Request` —— 请求对象；
     2. 名字出现在路径模板里 —— 路径参数；
@@ -274,7 +278,7 @@ class _Plan:
             annotation = hints.get(name, Any if name == "body" else str)
             markers = [m for m in getattr(annotation, "__metadata__", ()) if isinstance(m, Inject)]
             annotation, explicit = split_source(annotation, f"{where}.{name}")
-            base = _base(annotation)
+            base = base_type(annotation)
             if explicit and (markers or base is Request or base is WebSocket):
                 raise DeclarationError(f"{where}: conflicting sources for {name}")
             if markers:
@@ -286,7 +290,7 @@ class _Plan:
                         f"{where}: a request provider cannot depend on a call provider"
                     )
                 provider = self._provider(marker, where)
-                params.append(Param(name, "inject", _base(annotation), _MISSING, where, provider))
+                params.append(Param(name, "inject", base, _MISSING, where, provider))
                 continue
             alias = name
             if explicit:
@@ -302,7 +306,7 @@ class _Plan:
                 source = "body"
             else:
                 source = "query"
-                if _is_structure(_unwrap(_base(annotation))):
+                if _is_structure(base_type(non_nullable(annotation))):
                     raise DeclarationError(
                         f"{where}: {name} looks like a request body. "
                         f"Name the parameter 'body', or give it a scalar type to read it "
@@ -364,13 +368,6 @@ def _inject(
             arguments[param.name] = resolved[param._provider]
 
 
-def _base(annotation: Any) -> Any:
-    """Keep metadata for validation while looking through Annotated to infer the source."""
-    if typing.get_origin(annotation) is typing.Annotated:
-        return typing.get_args(annotation)[0]
-    return annotation
-
-
 async def _read(
     params: tuple[Param, ...], connection: Request | WebSocket, errors: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -386,9 +383,6 @@ async def _read(
             assert isinstance(connection, Request)  # WebSocket 接口在建表时就拒绝了 body
             value: Any = await connection.body()
             absent = not value
-            if param._raw and not absent:
-                arguments[param.name] = value
-                continue
         elif source == "path":
             value, absent = connection.path_params[param.alias], False
         elif source == "cookie":
@@ -464,15 +458,6 @@ def _dumper(annotation: Any) -> Callable[[Any], bytes]:
 
 def _loc(param: Param) -> list[str]:
     return ["body"] if param.source == "body" else [param.source, param.alias]
-
-
-def _unwrap(annotation: Any) -> Any:
-    """``X | None`` 里的 ``X``；其余原样。"""
-    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
-        rest = [arg for arg in typing.get_args(annotation) if arg is not type(None)]
-        if len(rest) == 1:
-            return rest[0]
-    return annotation
 
 
 def _is_structure(annotation: Any) -> bool:

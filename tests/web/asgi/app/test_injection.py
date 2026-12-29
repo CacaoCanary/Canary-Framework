@@ -16,6 +16,7 @@ from canary_framework.test import running
 from canary_framework.web.asgi.app import (
     App,
     HTTPError,
+    Inject,
     Request,
     Response,
     Router,
@@ -24,7 +25,6 @@ from canary_framework.web.asgi.app import (
     get,
     websocket,
 )
-from canary_framework.web.asgi.app.injection import Inject
 
 pytestmark = pytest.mark.functional
 

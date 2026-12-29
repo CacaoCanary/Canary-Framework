@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 import pytest
 
-from canary_framework.web.asgi.app.http import (
+from canary_framework.web.asgi.app import (
     ClientDisconnect,
     EventStream,
     FileResponse,
@@ -196,6 +196,7 @@ async def test_headers_and_cookies() -> None:
         (b"X-Trace", b"one"),
         (b"x-trace", b"two"),
     ]
+    assert request.query == {}
     assert request.headers["Cookie"] == 'a="hello world"; b=2'
     assert request.cookies == {"a": "hello world", "b": "2"}
     assert request.headers["X-Trace"] == "one, two"
