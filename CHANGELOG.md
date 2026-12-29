@@ -10,6 +10,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   plus runnable examples with tested output.
   中英文文档新增生命周期、启动耗时和 HTTP 请求交互图，完整示例附有经测试验证的运行结果。
 
+### Removed
+
+- Removed the standalone example projects and their Git submodule. The
+  [quickstart](https://cacaocanary.github.io/Canary-Framework/quickstart/) runs independently.
+
+  移除了独立示例项目及其 Git 子模块。[快速开始](https://cacaocanary.github.io/Canary-Framework/zh/quickstart/)
+  中的代码可以独立运行。
+
 ## [1.4.0] — 2026-12-29
 
 Canary 1.4 adds request and connection lifetimes to the Web extension. The core keeps
@@ -385,23 +393,17 @@ Found by the new randomised lifecycle tests
 
 ### Packaging
 
-- The source distribution lists its contents explicitly — `src`, `tests`, the READMEs, the
-  changelog and the license — so the `examples/` submodule and the docs are no longer packed
-  into it. The wheel is unchanged.
+- The source distribution now includes only `src`, `tests`, the READMEs, the changelog and
+  the license. The wheel is unchanged.
 
-  sdist 显式列出所含内容，不再打入 `examples/` 子模块与文档；wheel 不变。
+  sdist 仅包含 `src`、`tests`、中英文 README、变更日志和许可证。wheel 保持不变。
 
 ### Examples
 
-- `examples/` is now a submodule of
-  [Canary-Framework-Example](https://github.com/CacaoCanary/Canary-Framework-Example) — a
-  FastAPI service with RAG and a long-running telemetry daemon, both on 1.0 — replacing the
-  in-repository library example. Run `git submodule update --init` to fetch it. An existing
-  clone that still has the old `examples/` files may need them removed before switching to a
-  branch with the submodule. ([#12](https://github.com/CacaoCanary/Canary-Framework/issues/12))
+- The example projects moved to a separate repository in this release.
+  ([#12](https://github.com/CacaoCanary/Canary-Framework/issues/12))
 
-  `examples/` 改为 Canary-Framework-Example 子模块（FastAPI + RAG 服务与常驻遥测守护进程）。
-  用 `git submodule update --init` 拉取；旧 clone 若残留原 `examples/` 文件，切换分支前需先删除。
+  此版本将示例项目迁移到了独立仓库。
 
 ## [1.0.0] — 2026-09-23
 

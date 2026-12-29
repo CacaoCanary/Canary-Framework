@@ -187,13 +187,10 @@ If you're upgrading from 1.0 and call the engine directly, check the
   where it does not, and a measured comparison with dishka, dependency-injector, injector and
   FastAPI `Depends`
 - [Documentation](https://cacaocanary.github.io/Canary-Framework/) —
+  [quickstart](https://cacaocanary.github.io/Canary-Framework/quickstart/),
   [What's new in 1.4](https://cacaocanary.github.io/Canary-Framework/whats-new/),
   [patterns](https://cacaocanary.github.io/Canary-Framework/patterns/),
   [upgrading from 0.9.x](https://cacaocanary.github.io/Canary-Framework/upgrading-from-0.9/)
-- Complete examples — five projects of deliberately different shapes, from an HTTP API to a
-  long-running daemon:
-  [Canary-Framework-Example](https://github.com/CacaoCanary/Canary-Framework-Example)
-  (checked out at [`examples/`](examples) as a submodule)
 
 ## Community
 

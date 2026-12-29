@@ -138,26 +138,6 @@ async def main():
 | 每次运行都要重新拿到资源吗？ | `@start` | 连接随停机关闭，下次需要重建。 |
 | 启动只完成了一半怎么办？ | `@stop` | 只释放真正拿到的资源，清空句柄。 |
 
-## 完整示例
-
-[Canary-Framework-Example](https://github.com/CacaoCanary/Canary-Framework-Example) 收录了五个
-形态刻意不同的项目，并以子模块的形式挂在本仓库的 `examples/`。
-
-- **library**：智能图书馆管理系统 + RAG，请求驱动的 HTTP API。
-- **telemetry**：设备遥测采集与告警，只用核心的常驻守护进程。
-- **relay**：门店边缘中继，一个进程两个端口、多个应用。
-- **pipeline**：对账单导入流水线，HTTP 与队列消费者同进程，两步停机。
-- **shop**：把一个已有的 FastAPI 应用分两步迁到 Canary 上。
-
-有 Web 服务的项目把 HTTP 层写了两版——[应用单元](extensions/app.md)一版、原生 FastAPI 一版——
-业务代码只有一份。
-
-```bash
-git clone https://github.com/CacaoCanary/Canary-Framework-Example.git
-cd Canary-Framework-Example/library
-uv sync && uv run pytest && uv run python main.py
-```
-
 ## 接入宿主
 
 框架不认识任何外壳。接进 ASGI、CLI 或消息消费者都是同一种写法：
