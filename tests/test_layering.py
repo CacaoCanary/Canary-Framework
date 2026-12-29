@@ -44,6 +44,7 @@ LAYERS = {
     "web.asgi.app.middleware": 11,
     "web.asgi.app.router": 12,
     "web.asgi.app.app": 13,
+    "web.asgi.app.openapi": 14,
     "web.asgi.app": 14,
 }
 
