@@ -100,6 +100,6 @@ async def get_book(book_id: int, repo: Annotated[BookRepository, Depends(books)]
     ...
 ```
 
-另一条路是让 Canary 来监听：FastAPI 应用交给 [`Server` 单元](extensions/server.md)服务，就不必
-手写 lifespan。[Canary-Framework-Example](https://github.com/CacaoCanary/Canary-Framework-Example)
-的 `library` 项目（`--stack fastapi`）是这种写法的完整版本，含测试。
+你也可以[用 Canary 的 `Server` 托管 FastAPI](extensions/server.md#external-app)。
+如果 FastAPI 已经在自己的 lifespan 中管理资源，请在 `Server` 类上设置 `lifespan="on"`，
+让原有的启动和关闭钩子继续执行。

@@ -115,6 +115,8 @@ class Metrics(Canary):
 
 ## 别的框架的应用
 
+<a id="external-app"></a>
+
 在 `@init` 里给 `self.app` 赋任何一个 ASGI 应用。赋了值就以它为准，依赖的应用单元不再自动
 加入：
 
