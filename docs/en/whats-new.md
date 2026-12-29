@@ -1,77 +1,56 @@
-# What's New in 1.3
+# What's New in 1.4
 
-1.3 adds WebSocket endpoints to application units. Existing code needs no changes.
+Use `dep()` for the application pool and [`Inject`](extensions/injection.md) to acquire a
+transaction or cursor for each request. A transaction can commit before transmission while a
+streaming response can keep its cursor until the last chunk.
 
-For earlier releases, see [What's New in 1.2](whats-new-1.2.md),
-[What's New in 1.1](whats-new-1.1.md) and [What's New in 1.0](whats-new-1.0.md).
+## Upgrading from 1.3
 
-## WebSocket endpoints
+- `pip install -U canary-framework` is equivalent to installing `canary-framework[core]`.
+  Both use only the standard library.
+- For application units, run `pip install -U "canary-framework[app]"` to include the multipart
+  parser. Choose `[web]` to add the server or `[all]` to include configuration too.
+  See [installation](quickstart.md) for all options.
+- Reading an interrupted HTTP body raises `ClientDisconnect`. The application releases its
+  resources and ends the exchange. A 405 response now lists HEAD in `Allow` when GET handles HEAD.
 
-`@websocket` marks a method as a WebSocket endpoint, written in the same router as HTTP
-endpoints:
+## One declaration for inputs and documentation
 
 ```python
-from canary_framework import Canary, dep, init
-from canary_framework.web.asgi.app import App, HTTPError, Router, WebSocket, get, websocket
-from canary_framework.web.asgi.server import Server
+from typing import Annotated
+
+from canary_framework.web.asgi.app import Header, Inject, OpenAPI, get
 
 
-class Rooms(Canary):
-    @init
-    def open(self) -> None:
-        self.log: dict[str, list[str]] = {}
+def language(x_language: Annotated[str, Header()] = "en") -> str:
+    return x_language
 
 
-class RoomApi(Router, prefix="/rooms"):
-    rooms = dep(Rooms)
+class Greeting(OpenAPI):
+    title = "Greeting API"
 
-    @get("/{room}")
-    async def history(self, room: str) -> list[str]:
-        return self.rooms.log.get(room, [])
-
-    @websocket("/{room}")
-    async def chat(self, socket: WebSocket, room: str, name: str) -> None:
-        if not name.isidentifier():
-            raise HTTPError(403, "bad name")        # before the handshake: the client gets 403
-        async for message in socket:                # ends normally when the client leaves
-            self.rooms.log.setdefault(room, []).append(f"{name}: {message}")
-            await socket.send(f"{name}: {message}")
+    @get("/hello/{name}")
+    async def hello(self, name: str, lang: Annotated[str, Inject(language)]) -> str:
+        return f"你好，{name}" if lang == "zh" else f"Hello, {name}"
 
 
-class ChatApi(App):
-    rooms = dep(RoomApi)
-
-
-class Gateway(Server):
-    api = dep(ChatApi)
-    port = 8010
+app = Greeting()
 ```
 
-- Path and query parameters are bound and validated as for HTTP endpoints; a parameter
-  annotated `WebSocket` is the connection itself.
-- The handshake is accepted on the first receive or send. A failure before it — no matching
-  path, a failed validation, an `HTTPError` — is answered with the same error response as over
-  HTTP; after it, an `HTTPError` closes with 1008 and anything else closes with 1011 and is
-  logged.
-- One path may have both an HTTP endpoint and a WebSocket endpoint.
+Save this as `main.py`, install `[web]` and run `uvicorn main:app`. Open `/docs` to see
+the `x-language` header read by the provider. Send `GET /hello/Canary` with this header set
+to `zh` to receive `"你好，Canary"`. Subclass [`OpenAPI`](extensions/openapi.md) to enable
+`/openapi.json`, `/docs` and `/redoc`. A plain `App` keeps its existing routes.
 
-See [Web application › WebSocket](extensions/app.md#websocket) for the details.
+## Inside a request
 
-## Worth knowing
+- [Middleware and guards](extensions/middleware.md) run at the application, router or endpoint
+  level. A guard can reject a request before any endpoint provider runs.
+- Each provider runs once per request or WebSocket connection. Use `scope="call"` for cleanup
+  before transmission. The default `scope="request"` releases resources after the last chunk
+  or on disconnect.
+- [HTTP](extensions/http.md) adds explicit input sources, form uploads, body limits, downloads and SSE.
+- [`Monitor`](extensions/observability.md) supplies request IDs and metrics. Mount the separate
+  management application explicitly and restrict access to health checks and dependency graphs.
 
-These show only once you use WebSocket:
-
-- WebSocket endpoints appear in `App.endpoints` with the method `"WEBSOCKET"`. Code that writes
-  OpenAPI from that table should skip them; the example under
-  [the endpoint table](extensions/app.md#endpoints) now does.
-- A WebSocket connection to an application unit with no matching WebSocket endpoint used to be
-  closed with 1008 (the client saw 403); it is now answered with 404 where the server supports
-  it.
-- `canary-framework[server]` now installs `wsproto`, and the server unit uses it for WebSocket
-  by default. [Web server](extensions/server.md) says why.
-
-## Also in 1.3
-
-- [Why Canary](why-canary.md) is re-measured with 1.2.0; the Canary column is unchanged.
-- The full list is in the
-  [changelog](https://github.com/CacaoCanary/Canary-Framework/blob/main/CHANGELOG.md).
+See also [What's New in 1.3](whats-new-1.3.md).

@@ -1,71 +1,51 @@
-# 1.3 新特性
+# 1.4 新特性
 
-1.3 给应用单元加上了 WebSocket 接口。已有代码不需要改动。
+在 1.4 中，可以用 `dep()` 共享应用的连接池，用 [`Inject`](extensions/injection.md)
+在每次请求中获取事务或游标。事务可以在响应发送前提交，流式响应需要的游标则可以保留到最后一块数据发完。
 
-更早版本的变化见 [1.2 新特性](whats-new-1.2.md)、[1.1 新特性](whats-new-1.1.md) 与
-[1.0 新特性](whats-new-1.0.md)。
+## 从 1.3 升级
 
-## WebSocket 接口
+- `pip install -U canary-framework` 与安装 `canary-framework[core]` 等价，核心仍只依赖标准库。
+- 使用应用单元时，运行 `pip install -U "canary-framework[app]"`。它会一并安装 multipart 解析器。
+  同时需要服务器时用 `[web]`，还要配置管理时用 `[all]`。更多组合见[安装](quickstart.md)。
+- 客户端中途断开时，读取请求体会抛出 `ClientDisconnect`，应用回收资源并结束调用。
+  当 GET 代为应答 HEAD 时，405 响应的 `Allow` 头也会列出 HEAD。
 
-`@websocket` 把方法标记为 WebSocket 接口，和 HTTP 接口写在同一个路由单元里：
+## 让请求参数和文档共用一份声明
 
 ```python
-from canary_framework import Canary, dep, init
-from canary_framework.web.asgi.app import App, HTTPError, Router, WebSocket, get, websocket
-from canary_framework.web.asgi.server import Server
+from typing import Annotated
+
+from canary_framework.web.asgi.app import Header, Inject, OpenAPI, get
 
 
-class Rooms(Canary):
-    @init
-    def open(self) -> None:
-        self.log: dict[str, list[str]] = {}
+def language(x_language: Annotated[str, Header()] = "en") -> str:
+    return x_language
 
 
-class RoomApi(Router, prefix="/rooms"):
-    rooms = dep(Rooms)
+class Greeting(OpenAPI):
+    title = "Greeting API"
 
-    @get("/{room}")
-    async def history(self, room: str) -> list[str]:
-        return self.rooms.log.get(room, [])
-
-    @websocket("/{room}")
-    async def chat(self, socket: WebSocket, room: str, name: str) -> None:
-        if not name.isidentifier():
-            raise HTTPError(403, "bad name")        # 握手之前：客户端收到 403
-        async for message in socket:                # 对端离开时正常结束
-            self.rooms.log.setdefault(room, []).append(f"{name}: {message}")
-            await socket.send(f"{name}: {message}")
+    @get("/hello/{name}")
+    async def hello(self, name: str, lang: Annotated[str, Inject(language)]) -> str:
+        return f"你好，{name}" if lang == "zh" else f"Hello, {name}"
 
 
-class ChatApi(App):
-    rooms = dep(RoomApi)
-
-
-class Gateway(Server):
-    api = dep(ChatApi)
-    port = 8010
+app = Greeting()
 ```
 
-- 路径参数、查询参数和 HTTP 接口一样绑定、校验；注解为 `WebSocket` 的形参是连接本身。
-- 第一次收发时自动接受握手。握手之前出错（路径不匹配、校验失败、`HTTPError`）应答和 HTTP
-  接口一样的错误响应；之后出错，`HTTPError` 以 1008 关闭，其余以 1011 关闭并记日志。
-- 同一路径可以同时有 HTTP 接口和 WebSocket 接口。
+将代码保存为 `main.py`，安装 `[web]` 后运行 `uvicorn main:app`。打开 `/docs`，
+可以看到 `language` 读取的 `x-language` 请求头。发送 `GET /hello/Canary` 并将该头设为 `zh`，
+接口返回 `"你好，Canary"`。只有继承 [`OpenAPI`](extensions/openapi.md) 的应用会自动提供
+`/openapi.json`、`/docs` 和 `/redoc`。
 
-细节见 [Web 应用 › WebSocket](extensions/app.md#websocket)。
+## 请求从进入到结束
 
-## 需要留意
+- [中间件与拦截器](extensions/middleware.md)可在应用、路由和接口上声明。拦截器能在解析依赖前拒绝请求。
+- 同一提供者在一次请求或一条 WebSocket 连接内只执行一次。`scope="call"` 在发送前回收资源，
+  默认的 `scope="request"` 在发送完毕或断开时回收资源。
+- [HTTP](extensions/http.md) 支持显式参数来源、表单上传、请求体限额、文件下载和 SSE。
+- [`Monitor`](extensions/observability.md) 提供请求标识和指标。健康检查与依赖图使用独立的管理应用，
+  需要显式挂载并限制访问。
 
-这些变化只在用到 WebSocket 时才看得到：
-
-- `App.endpoints` 里会出现 WebSocket 接口，`method` 是 `"WEBSOCKET"`。照着这张表生成 OpenAPI
-  的代码要跳过它们，[接口表](extensions/app.md#endpoints)里的示例已经加上了这一行。
-- 发给应用单元、却没有对应 WebSocket 接口的连接，此前一律以 1008 关闭（客户端看到 403）；
-  现在服务器支持时应答 404。
-- `canary-framework[server]` 一并装上 `wsproto`，服务器单元默认用它实现 WebSocket。原因见
-  [Web 服务器](extensions/server.md)。
-
-## 1.3 还有
-
-- [为什么选 Canary](why-canary.md) 用 1.2.0 重新实测，Canary 一列结果不变。
-- 完整清单见
-  [变更日志](https://github.com/CacaoCanary/Canary-Framework/blob/main/CHANGELOG.md)。
+上一版见 [1.3 新特性](whats-new-1.3.md)。

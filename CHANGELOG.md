@@ -4,6 +4,14 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-29
+
+Canary 1.4 adds request and connection lifetimes to the Web extension. The core keeps
+its zero-dependency installation. See [What's New in 1.4](https://cacaocanary.github.io/Canary-Framework/whats-new/).
+
+Canary 1.4 将生命周期管理扩展到 HTTP 请求和 WebSocket 连接，核心仍然零依赖。
+详见 [1.4 新特性](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)。
+
 ### Added
 
 - HTTP supports explicit parameter sources, optional response validation, request size limits,
@@ -48,7 +56,7 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 Application units get WebSocket endpoints, written beside HTTP endpoints and bound the same
 way. Existing code needs no changes. See
-[What's New in 1.3](https://cacaocanary.github.io/Canary-Framework/whats-new/).
+[What's New in 1.3](https://cacaocanary.github.io/Canary-Framework/whats-new-1.3/).
 
 应用单元支持 WebSocket 接口，和 HTTP 接口写在一起、按同样的方式绑定。已有代码不需要改动。
 
