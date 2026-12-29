@@ -1,0 +1,101 @@
+# 请求依赖注入
+
+用 `dep()` 声明应用共享的单元。把只属于本次请求的数据放在接口形参上，用
+`Annotated[T, Inject(provider)]` 指定谁来提供它。并发请求各自拿到自己的值。WebSocket
+接口以整条连接为单位，共享同一批提供者的结果直到连接结束。
+
+## 提供者与依赖关系
+
+```python
+from typing import Annotated
+
+from canary_framework import Canary, dep
+from canary_framework.web.asgi.app import App, Inject, Request, get
+
+
+class Language(Canary):
+    def __call__(self, request: Request) -> str:
+        return request.headers.get("accept-language", "zh")
+
+
+async def greeting(language: Annotated[str, Inject(Language)]) -> str:
+    return "你好" if language.startswith("zh") else "Hello"
+
+
+class Site(App):
+    language = dep(Language)
+
+    @get("/welcome/{name}")
+    async def welcome(
+        self,
+        name: str,
+        text: Annotated[str, Inject(greeting)],
+        language: Annotated[str, Inject(Language)],
+    ) -> dict[str, str]:
+        return {"message": f"{text}, {name}", "language": language}
+```
+
+`Language` 由应用管理，`Language.__call__` 在一次请求中只调用一次。接口和
+`greeting` 用到同一个结果。可调用的单元类型需要在接口所属的 `Router` 或 `App` 上
+直接声明 `dep(Language)`。启动前通过 `provide` 注册的替身同样生效。提供者也可以是
+普通函数、异步函数或可调用对象。不要在共享实例的属性里保存请求数据。
+
+应用在 `@init` 时解析整棵提供者依赖图。每个提供者都沿用接口的参数绑定规则，路径中的
+参数也可以只由某个提供者接收。请求到来时先校验全部输入，然后按依赖顺序执行提供者。
+提供者的返回类型由开发者保证。接口表里的注入参数标为 `source="inject"`，
+`param.inputs` 给出这个提供者的形参。
+
+循环依赖、重复标记、给注入形参指定默认值、同一提供者声明两个作用域，都会触发
+`DeclarationError`。单元和提供者应放在模块级，方便 Python 解析延迟求值的注解。
+
+## 回收时机
+
+提供者可以返回同步或异步上下文管理器，也可以自己用一次 `yield` 提供值。每个作用域内
+后获取的资源先回收。提供者直接返回一个 `Canary` 实例时，单元的生命周期仍由应用图负责。
+
+| 声明 | 何时退出 | 适合的资源 |
+|---|---|---|
+| `Inject(factory, scope="call")` | HTTP 响应开始发送之前，或 WebSocket 接口返回时 | 需要在成功应答前完成提交的事务 |
+| `Inject(factory)` 或 `scope="request"` | 整个 HTTP 响应发送完毕，或 WebSocket 连接处理结束时 | 为流式响应提供数据的游标、订阅 |
+
+`call` 提供者可以依赖 `request` 提供者。反过来会让被借用的资源过早释放，应用会在
+初始化时拒绝这种声明。
+
+```python
+from collections.abc import AsyncIterator
+
+from canary_framework.web.asgi.app import Response
+
+
+async def rows() -> AsyncIterator[AsyncIterator[str]]:
+    async with database.stream_rows() as cursor:
+        yield cursor
+
+
+class Export(App):
+    @get("/export")
+    async def export(self, stream: Annotated[AsyncIterator[str], Inject(rows)]) -> Response:
+        return Response(stream, media_type="text/csv")
+```
+
+这里的 `database.stream_rows()` 由业务提供，它返回一个异步上下文管理器。流式响应会在
+接口方法返回后继续读取游标。也可以在异步接口里按需要显式取得资源。
+
+```python
+cursor = await request.enter(database.stream_rows())
+transaction = await request.enter(database.begin(), scope="call")
+```
+
+`socket.enter(...)` 用法相同。显式调用 `enter` 每次都取得一个资源，声明式注入按提供者
+身份缓存。同一资源按需要选择一种方式。
+
+## 失败和取消
+
+接口或提供者抛出异常时，回收逻辑先收到原异常，再由 `@error` 生成响应。事务提交失败
+也可以这样处理。已开始发送响应后若发送失败，框架释放资源并继续抛出异常。清理期间再次
+出错会把原因附在原异常的 note 中。直接返回一条带失败状态码的响应仍属于正常返回；
+需要回滚事务时请抛出异常。
+
+普通同步函数在线程池中运行。任务被取消时，框架等同步调用返回后再回收它借用的资源，
+因此阻塞操作需要设置适当的超时。生成器的进入和退出、同步上下文管理器的进入和退出
+都发生在请求任务中，阻塞的 I/O 请改用异步上下文管理器。
