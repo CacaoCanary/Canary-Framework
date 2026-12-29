@@ -14,8 +14,7 @@ serves application traffic on port `8000`.
 import asyncio
 
 from canary_framework import Canary, dep, init, start, stop
-from canary_framework.web.asgi.app import App, get
-from canary_framework.web.asgi.app.observability import Monitor, request_id
+from canary_framework.web.asgi.app import App, Monitor, get, request_id
 from canary_framework.web.asgi.server import Server
 
 

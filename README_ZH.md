@@ -125,7 +125,11 @@ app = FastAPI(lifespan=lifespan)
 | [`canary_framework.web.asgi.app`](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/) | 应用单元：一个小型 Web 框架，应用自己就是 ASGI 应用，可交给任何 ASGI 服务器 | `canary-framework[app]` |
 | [`canary_framework.web.asgi.server`](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/) | 服务器单元：监听是生命周期的一部分，服务任何 ASGI 应用 | `canary-framework[server]` |
 
-`canary-framework[web]` 同时安装后两者。
+在源码目录运行 `pip install ".[web]"` 可同时安装应用、服务器和 multipart 解析器。
+用 `dep()` 共享连接池，用 [`Inject`](docs/zh/extensions/injection.md) 在每次请求时获取事务，
+在发送响应前提交或回滚。同一组接口还支持 [HTTP 流与文件](docs/zh/extensions/http.md)、
+[中间件与拦截器](docs/zh/extensions/middleware.md)、[OpenAPI](docs/zh/extensions/openapi.md)
+和[请求指标](docs/zh/extensions/observability.md)。
 
 ```python
 from canary_framework import dep

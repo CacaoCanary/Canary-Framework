@@ -132,7 +132,11 @@ Four optional packages sit beside the core. The core never imports them, so
 | [`canary_framework.web.asgi.app`](https://cacaocanary.github.io/Canary-Framework/extensions/app/) | Application units — a small web framework whose application is itself an ASGI app, for any ASGI server | `canary-framework[app]` |
 | [`canary_framework.web.asgi.server`](https://cacaocanary.github.io/Canary-Framework/extensions/server/) | The server unit — listening is part of the lifecycle, and it serves any ASGI app | `canary-framework[server]` |
 
-`canary-framework[web]` installs the last two together.
+From this checkout, `pip install ".[web]"` installs the application, server and multipart parser.
+Use `dep()` for a shared connection pool and [`Inject`](docs/en/extensions/injection.md) for
+a transaction that closes before the response is sent. The same endpoints support
+[HTTP streams and files](docs/en/extensions/http.md), [middleware and guards](docs/en/extensions/middleware.md),
+[OpenAPI](docs/en/extensions/openapi.md) and [request metrics](docs/en/extensions/observability.md).
 
 ```python
 from canary_framework import dep

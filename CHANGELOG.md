@@ -4,6 +4,40 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- HTTP supports explicit parameter sources, optional response validation, request size limits,
+  repeated headers, cookies, forms, uploads, file downloads, SSE, `@head` and `@options`.
+  Install `[forms]` or `[web]` for multipart uploads.
+
+  HTTP 支持显式参数来源、按需校验响应、请求体限额、重复头、Cookie、表单、上传、
+  文件下载、SSE、`@head` 和 `@options`。multipart 上传需要 `[forms]` 或 `[web]`。
+- `Inject` resolves nested providers once per request or WebSocket connection. Resources
+  can close before HTTP transmission or when the entire response finishes.
+
+  `Inject` 按请求或 WebSocket 连接解析并复用嵌套依赖。资源可在 HTTP 发送前或整条响应结束后回收。
+- `@use` attaches middleware and guards to applications, routers and endpoints.
+
+  `@use` 可在应用、路由和接口上挂载中间件与拦截器。
+- `OpenAPI` serves an OpenAPI 3.1 document, Swagger UI and ReDoc from the endpoint table.
+  Plain `App` keeps its existing routes.
+
+  继承 `OpenAPI` 可从接口表生成 OpenAPI 3.1 文档并提供 Swagger UI 和 ReDoc。普通 `App` 不增加路由。
+- `Monitor` provides request IDs, completion events, Prometheus metrics, health checks
+  and optional dependency graph and lifecycle snapshots on a separate ASGI application.
+
+  `Monitor` 提供请求标识、完成事件、Prometheus 指标和健康检查。独立管理应用可按需公开依赖图与生命周期快照。
+
+### Changed
+
+- The `Allow` header on 405 responses includes `HEAD` when a `GET` endpoint handles it.
+
+  由 `GET` 代为应答 `HEAD` 时，405 响应的 `Allow` 头也会列出 `HEAD`。
+- Reading an interrupted HTTP body raises `ClientDisconnect`. The application releases
+  resources and ends the exchange without sending an error response.
+
+  HTTP 请求体未收完就断开时，读取操作抛出 `ClientDisconnect`。应用回收资源并结束请求，不再把半截数据交给接口。
+
 ## [1.3.0] — 2026-11-02
 
 Application units get WebSocket endpoints, written beside HTTP endpoints and bound the same

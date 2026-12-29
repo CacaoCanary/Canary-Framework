@@ -98,9 +98,9 @@ Use declarative injection to share one result by provider identity.
 ## Failure and cancellation
 
 When an endpoint or a provider raises an exception, cleanup receives the exception before
-`@error` builds an error response. A failed commit can be handled the same way. If sending
-fails after the response has started, the application releases the resources and propagates
-the error. A second failure during cleanup adds a note to the original exception. Returning
+`@error` builds an error response. A failed commit can be handled the same way. On disconnect, resources receive
+`ClientDisconnect` and the application finishes the request after cleanup. Other failures
+after transmission starts propagate after cleanup. A second failure during cleanup adds a note to the original exception. Returning
 a response with an error status still counts as a normal return. Raise an exception when a
 transaction needs to roll back.
 

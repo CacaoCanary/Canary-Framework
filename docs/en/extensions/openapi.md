@@ -12,8 +12,7 @@ A plain `App` keeps its schema private. Subclass `OpenAPI` to enable three GET r
 from pydantic import BaseModel
 
 from canary_framework import dep
-from canary_framework.web.asgi.app import Router, post
-from canary_framework.web.asgi.app.openapi import OpenAPI, operation
+from canary_framework.web.asgi.app import OpenAPI, Router, operation, post
 
 
 class Reader(BaseModel):

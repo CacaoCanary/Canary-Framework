@@ -45,8 +45,8 @@ This is not merely documented — `tests/test_layering.py` parses every module's
 | `test/` | `running` and `unit` | `core` | none |
 | `config/` | `Settings` | `core` | pydantic-settings |
 | `web/asgi/` | The protocol layer: the type of an ASGI application, and `dispatch` | nothing but the standard library | none |
-| `web/asgi/app/` | Application units: `Router`, `App`, requests and responses; inside, `app → router → binding → routes → http` | `core`, `web.asgi` | pydantic |
-| `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn |
+| `web/asgi/app/` | Application units, endpoint table and request handling | `core`, `web.asgi` | pydantic, python-multipart for multipart uploads |
+| `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn, wsproto |
 
 `web/asgi` is split along the two sides of the protocol. `app` is the application side: an
 application unit is itself an ASGI application and can be handed to any ASGI server. `server`
@@ -67,6 +67,24 @@ Three more constraints are asserted by `tests/test_layering.py`:
 
 When two extensions need the same thing, it is extracted into their common parent, rather
 than one depending on the other — that is why `dispatch` lives in `web/asgi`.
+
+## How a request runs
+
+During `@init`, `App` builds the endpoint table for each mount path and resolves parameter
+sources, provider dependencies and middleware order. [OpenAPI](extensions/openapi.md)
+reads this same table without invoking providers.
+
+1. When enabled, [`Monitor.wrap`](extensions/observability.md) assigns a request ID before routing.
+2. After routing, [`@use`](extensions/middleware.md) runs from application to router to endpoint.
+   A guard can reject a request before any endpoint provider runs.
+3. The binder validates all inputs and resolves [`Inject`](extensions/injection.md) in dependency
+   order. The endpoint runs, optional response validation follows and middleware unwinds.
+4. The `call` scope closes before HTTP transmission. After the last chunk or a disconnect,
+   the `request` scope closes, uploaded files are released and the monitor records the
+   outcome and elapsed time.
+
+WebSocket endpoints bind inputs at handshake time. Both scopes span the message loop
+and each connection has its own provider cache.
 
 ## Markers, not rewriting
 

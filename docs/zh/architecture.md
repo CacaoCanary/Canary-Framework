@@ -45,8 +45,8 @@ canary            门面：Canary 基类与 dep()
 | `test/` | `running` 与 `unit` | `core` | 无 |
 | `config/` | `Settings` | `core` | pydantic-settings |
 | `web/asgi/` | 协议层：ASGI 应用的类型与 `dispatch` | 无，只用标准库 | 无 |
-| `web/asgi/app/` | 应用单元：`Router`、`App`、请求与响应，内部 `app → router → binding → routes → http` | `core`、`web.asgi` | pydantic |
-| `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn |
+| `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web.asgi` | pydantic，multipart 上传另需 python-multipart |
+| `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, wsproto |
 
 `web/asgi` 按协议的两侧分成两个子包。`app` 是应用一侧：应用单元自己就是一个 ASGI 应用，可以
 交给任何 ASGI 服务器。`server` 是服务器一侧：它服务任何 ASGI 应用。两者互不依赖，只共用父包
@@ -63,6 +63,21 @@ canary            门面：Canary 基类与 dep()
 
 两个扩展包需要同一样东西时，把它提取成它们共同的父包，而不是让一个依赖另一个——`dispatch`
 就是这样放在 `web/asgi` 里的。
+
+## 一次请求如何执行
+
+`App` 在 `@init` 阶段按挂载路径生成接口表，解析参数来源、提供者依赖和中间件顺序。
+[OpenAPI](extensions/openapi.md) 读取同一份接口表，生成文档时不会调用提供者。
+
+1. 如果应用启用了 [`Monitor.wrap`](extensions/observability.md)，它在路由匹配前建立请求标识。
+2. 路由匹配后，从应用到路由再到接口执行 [`@use`](extensions/middleware.md)。
+   拦截器提前拒绝时，接口的提供者不会运行。
+3. 框架校验所有外部输入，按依赖顺序解析 [`Inject`](extensions/injection.md)，再调用接口。
+   按需校验响应后，中间件逐层返回。
+4. 先退出 `call` 作用域，再发送 HTTP 响应。流式发送结束或断开后退出 `request` 作用域、
+   关闭上传文件。最后由监控层记录结果和总耗时。
+
+WebSocket 在握手阶段绑定参数。两种作用域都覆盖接口中的收发循环，缓存按连接隔离。
 
 ## 标记，而非改造
 

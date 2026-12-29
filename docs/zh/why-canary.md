@@ -23,11 +23,12 @@ uv run --python 3.13 benchmarks/comparison.py
   `Phase("migrate", after=init)`。
 - **用带类型的属性代替查找。** 对类型检查器来说 `self.db` 就是 `Database`，不需要调用容器，
   也不需要重复写注解。
+- **Web 应用中的请求级资源。** 将连接池放在应用图里，用 [`Inject`](extensions/injection.md)
+  为每个 HTTP 请求或 WebSocket 连接借用资源。使用 FastAPI 时，可配合下文的 `Depends`。
 
 ## 不适合的场景
 
-- **请求级对象。** Canary 在一张图里每个类型只有一个实例，没有请求作用域。每个请求的值交给
-  Web 框架——FastAPI 的 `Depends` 与 Canary 配合良好，见下文——或使用带作用域的库，例如 dishka。
+- **在核心里任意嵌套作用域。** 一张图中每种单元只有一个实例。请求和调用两种作用域由 Web 扩展管理。
 - **不能感知任何框架的领域类。** 单元要继承 `Canary`。dishka、dependency-injector 与 injector
   则通过普通类的 `__init__` 注入。
 - **数量在运行时才确定的多个实例，或构造参数。** 单元一律无参构造、每个类型一个；所需的值在
