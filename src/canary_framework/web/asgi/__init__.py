@@ -8,9 +8,9 @@ ASGI。协议的两侧各是一个子包，都是单元，也都只认协议本�
   （本包的 ``App``、FastAPI、Starlette、手写的 ``async def app(scope, receive, send)`` ……）。
 
 两个子包互不依赖，各自只依赖这一层：:data:`Application` 是 ASGI 应用的类型，
-:func:`dispatch` 把若干应用按路径前缀合成一个。
+:func:`dispatch` 按路径前缀分发，:func:`connection_context` 在同一条连接上衔接执行上下文。
 """
 
-from canary_framework.web.asgi.protocol import Application, dispatch
+from canary_framework.web.asgi.protocol import Application, connection_context, dispatch
 
-__all__ = ["Application", "dispatch"]
+__all__ = ["Application", "connection_context", "dispatch"]

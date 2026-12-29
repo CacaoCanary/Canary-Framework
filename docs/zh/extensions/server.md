@@ -61,6 +61,9 @@ after stop: 0
 进入上下文时已经可以向实际端口发送请求。退出后 `port` 恢复为声明值，重启时需要重新读取。
 如果只关心参数绑定，用 [ASGITransport](app.md#trace) 就够了。要验证端口、监听或停机行为，再像这里一样走套接字。
 
+每个 HTTP 请求和 WebSocket 连接都有独立的[执行上下文](../context.md)，手写 ASGI 应用
+也能用 `Context.current()`。服务器先通知长连接关闭，再由应用等待执行结束并归还资源。
+
 ## 依赖即服务
 
 ```python

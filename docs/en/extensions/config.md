@@ -63,6 +63,9 @@ writes `dep(AppConfig)` and the whole graph shares one instance.
 Invalid configuration raises its validation error in the `init` phase, when this
 configuration unit is constructed — before any unit has run a `@start`.
 
+A class attribute such as `label = Key[str]()` can identify an [execution binding](../context.md).
+Settings skip it when reading environment variables or serializing the model.
+
 ## No-argument construction
 
 The framework constructs every unit with no arguments, settings included: every field must be

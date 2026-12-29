@@ -26,10 +26,11 @@ from dataclasses import dataclass, field
 from time import perf_counter
 
 from canary_framework.core.errors import LifecycleError
+from canary_framework.core.flow.context import check_wait
 from canary_framework.core.flow.invoke import invoke
 from canary_framework.core.flow.scope import IN_USE, Scope, State, scope_of
 from canary_framework.core.meta.introspect import hooks_of
-from canary_framework.core.meta.phase import Phase
+from canary_framework.core.meta.phase import Phase, start
 
 
 async def leave(unit: object, phase: Phase) -> None:
@@ -47,6 +48,8 @@ async def leave(unit: object, phase: Phase) -> None:
     key = scope.key_of(unit)
     errors: list[Exception] = []
     if key in scope.graph:
+        if phase.name == start.name:
+            check_wait(scope, key)
         await _leave(scope, key, _Pass(phase, _left_with(scope, phase), errors))
     if errors:
         raise ExceptionGroup(f"{len(errors)} error(s) while leaving {phase}", errors)
@@ -92,7 +95,11 @@ async def _leave(scope: Scope, cls: type, run: _Pass, *, failed: bool = False) -
     track = scope.track(cls, phase)
     while True:
         if track.leaving is not None:
+            outcome = track.outcome
             await asyncio.wait([track.leaving])
+            # 等待排空的停机可能被取消，只接手同一轮尚未完成的停机。
+            if track.state is State.ENTERED and track.outcome is outcome:
+                continue
             return
         if track.state is not State.ENTERING:
             break
@@ -107,6 +114,9 @@ async def _leave(scope: Scope, cls: type, run: _Pass, *, failed: bool = False) -
     assert phase.leave is not None
     track.leaving = asyncio.get_running_loop().create_future()
     try:
+        # 先关闭准入，排空之前仍处于 ENTERED，取消等待不会提前清空持有记录。
+        if track.users is not None and track.users.count:
+            await track.users.wait()
         track.state = State.LEAVING
         unit, track.unit = track.unit, None
         try:

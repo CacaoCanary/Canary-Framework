@@ -65,6 +65,12 @@ def closure(scope: Scope, root: type) -> list[type]:
 
     返回 *root* 及其全部依赖，依赖在前。*root* 须已加入依赖图。
     """
+    reached = reachable(scope, root)
+    return [cls for cls in scope.graph if cls in reached]
+
+
+def reachable(scope: Scope, root: type) -> set[type]:
+    """Visit just the dependencies of root, including root, without sorting."""
     reached: set[type] = set()
     todo = [root]
     while todo:
@@ -72,4 +78,4 @@ def closure(scope: Scope, root: type) -> list[type]:
         if cls not in reached:
             reached.add(cls)
             todo.extend(scope.graph[cls])
-    return [cls for cls in scope.graph if cls in reached]
+    return reached

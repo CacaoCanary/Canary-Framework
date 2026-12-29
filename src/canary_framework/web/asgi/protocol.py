@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from typing import Any
 
+from canary_framework.core import Context
+
 type _Message = MutableMapping[str, Any]
 
 #: 一个 ASGI 应用：``async def app(scope, receive, send)``。
@@ -19,6 +21,22 @@ type Application = Callable[
     ],
     Awaitable[None],
 ]
+
+
+def connection_context(scope: _Message, owner: object | None = None) -> Context:
+    """Continue this connection across ASGI layers, isolating unrelated calls.
+
+    进程内客户端可能直接在另一个请求的任务中调用应用。只有同一条连接显式传下来的
+    上下文才能作为父执行，不能仅凭当前任务推断。
+    """
+    parent = Context.current()
+    ctx = (
+        parent.child(owner)
+        if scope.get("canary.context") is parent and parent is not None
+        else Context(owner)
+    )
+    scope["canary.context"] = ctx
+    return ctx
 
 
 def dispatch(routes: Mapping[str, Application]) -> Application:

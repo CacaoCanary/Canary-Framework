@@ -67,6 +67,7 @@ lab: architecture
 | `core/meta/phase.py` | `Phase` 与 `init` / `start` / `stop` |
 | `core/meta/dep.py` | `Dep` 描述符 |
 | `core/meta/introspect.py` | 一次 MRO 遍历读出依赖与钩子，按类缓存 |
+| `core/flow/context.py` | 单次执行的登记、绑定、子执行与资源回收 |
 | `core/flow/scope.py` | `Scope`、每个单元在每个阶段上的状态、无参构造 |
 | `core/flow/graph.py` | 构建依赖图、检测环 |
 | `core/flow/invoke.py` | 调用一个钩子 |
@@ -82,7 +83,7 @@ lab: architecture
 |---|---|---|---|
 | `test/` | `running` 与 `unit` | `core` | 无 |
 | `config/` | `Settings` | `core` | pydantic-settings |
-| `web/asgi/` | 协议层：ASGI 应用的类型与 `dispatch` | 无，只用标准库 | 无 |
+| `web/asgi/` | 协议层的 `Application`、`connection_context` 和 `dispatch` | `core` | 无 |
 | `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web.asgi` | pydantic、python-multipart |
 | `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, wsproto |
 
@@ -101,6 +102,16 @@ lab: architecture
 
 两个扩展包需要同一样东西时，把它提取成它们共同的父包，而不是让一个依赖另一个——`dispatch`
 就是这样放在 `web/asgi` 里的。
+
+## 为什么只登记入口单元
+
+[执行上下文](context.md)只在入口单元的 `start` 记录上加一次计数。停机先关闭准入，
+等待计数归零。这期间单元仍是 `entered`，所以已有的依赖边继续保护它使用的池。
+等待被取消时单元仍可用。只有真正开始执行停止钩子才进入 `leaving`。
+
+一次进入或归还的登记平均为 O(1)，与依赖图大小无关。绑定只写本层，读取最多经过
+当前嵌套深度。资源表、绑定表和等待对象都在需要时创建。子任务读取上下文不会延长
+所有权，只有显式进入子执行才会让父执行等待。
 
 ## 一次请求如何执行
 
@@ -202,6 +213,7 @@ WebSocket 在握手阶段绑定参数。两种作用域都覆盖接口中的收�
 6. `stop()` 是唯一的回收路径，正常结束与失败结束共用，重复调用幂等。回收同时撤销
    `start` 的进入记录，因此图可以再次启动。
 7. 有依赖者正在启动、运行或停止时，一个单元不会被停止。
+   单元被允许停止后，所有已登记的执行都要先退出。
 8. 失败的 `start()` 在释放它启动的一切之后才返回。
 9. 环在任何钩子运行之前被报告。
 10. 框架不认识任何外壳，接入宿主只有上下文管理器与三个显式方法两条路。

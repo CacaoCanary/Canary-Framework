@@ -75,6 +75,9 @@ Doubles are registered with [`Scope.provide`](../patterns.md#test-doubles), so:
 - a double must be an instance of the type it replaces, or `TypeError` is raised before any
   unit starts.
 
+Inside `running(Worker)`, use `async with Context(worker) as job` to start [one execution](../context.md).
+Several jobs can use the same test graph concurrently with separate bindings and resources.
+
 ## `unit`: reach a unit by its type
 
 ```python

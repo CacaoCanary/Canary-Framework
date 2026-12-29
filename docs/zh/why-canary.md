@@ -28,7 +28,7 @@ uv run --python 3.13 benchmarks/comparison.py
 
 ## 不适合的场景
 
-- **在核心里任意嵌套作用域。** 一张图中每种单元只有一个实例。请求和调用两种作用域由 Web 扩展管理。
+- **按任务重建整张图。** 一张图中每种单元只有一个实例。[执行上下文](context.md)可以嵌套，用于保存任务自己的值和资源。
 - **不能感知任何框架的领域类。** 单元要继承 `Canary`。dishka、dependency-injector 与 injector
   则通过普通类的 `__init__` 注入。
 - **数量在运行时才确定的多个实例，或构造参数。** 单元一律无参构造、每个类型一个；所需的值在
@@ -43,6 +43,8 @@ uv run --python 3.13 benchmarks/comparison.py
 
 场景：`Config`，两个互不依赖、各需 0.1 秒获取的资源 `Database` 与 `Cache`，以及同时需要二者的
 `Service`。
+
+以下对比保留 1.2.0 当时的结果。新版内核已提供[执行上下文](context.md)。
 
 | | Canary 1.2.0 | dishka 1.10.1 | dependency-injector 4.49.1 | injector 0.24.0 | FastAPI `Depends` 0.141.1 |
 |---|---|---|---|---|---|

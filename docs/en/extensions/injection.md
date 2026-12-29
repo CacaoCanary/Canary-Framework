@@ -4,6 +4,12 @@ Use `dep()` for shared application units. Give each request its own data by mark
 parameters with `Annotated[T, Inject(provider)]`. For WebSocket endpoints, one connection
 shares the results of its providers across all messages.
 
+Import `Context` from `canary_framework` and declare `ctx: Context` on a handler or provider.
+OpenAPI omits this parameter. A handler receives `call`. A provider receives its declared
+lifetime, defaulting to `request`. `Context.current()` always points to the innermost execution.
+To keep a resource through transmission, use the request provider's `await ctx.enter(...)`
+or `await request.enter(...)`. Both use [execution contexts](../context.md).
+
 ## Providers and their inputs
 
 Both the endpoint and `greeting` need the language. Send two requests and count the calls to `Language`. Run `pip install "canary-framework[app]" httpx` for this example.

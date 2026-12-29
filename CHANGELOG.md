@@ -4,7 +4,17 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `Context` and `Key` give one execution its own bindings and borrowed resources. Shutdown
+  waits for active executions to return their resources before stopping the unit.
+  核心新增 `Context` 和 `Key`，每次执行独立保存绑定与借用的资源。停机先等在途执行归还资源，再停止单元。
+
 ### Changed
+
+- HTTP and WebSocket handlers, providers and monitoring now share the core execution
+  model. The lifecycle snapshot reports active contexts and draining units.
+  HTTP、WebSocket、请求注入与监控共用内核的执行上下文。生命周期快照展示在途执行数和停机等待状态。
 
 - The bilingual guides now include interactive lifecycle, startup timing and HTTP diagrams,
   plus runnable examples with tested output.

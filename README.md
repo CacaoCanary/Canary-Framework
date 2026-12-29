@@ -126,7 +126,7 @@ Choose an extra with `pip install "canary-framework[web]"` or combine extras as 
 
 | Extra | What it provides |
 |---|---|
-| `core` (default) | Dependency injection, lifecycle and [test helpers](https://cacaocanary.github.io/Canary-Framework/extensions/test/) |
+| `core` (default) | Dependency injection, lifecycle, [execution contexts](docs/en/context.md) and [test helpers](https://cacaocanary.github.io/Canary-Framework/extensions/test/) |
 | `config` | [Configuration](https://cacaocanary.github.io/Canary-Framework/extensions/config/) |
 | `app` | [ASGI application](https://cacaocanary.github.io/Canary-Framework/extensions/app/), including forms, uploads and OpenAPI |
 | `server` | [ASGI server](https://cacaocanary.github.io/Canary-Framework/extensions/server/) with WebSocket support |

@@ -74,6 +74,7 @@ that block the same event loop cannot overlap their waits. Read about
 | `core/meta/phase.py` | `Phase` plus `init` / `start` / `stop` |
 | `core/meta/dep.py` | The `Dep` descriptor |
 | `core/meta/introspect.py` | One MRO walk reading dependencies and hooks, cached per class |
+| `core/flow/context.py` | Execution admission, bindings, children and cleanup |
 | `core/flow/scope.py` | `Scope`, each unit's state in each phase, no-argument construction |
 | `core/flow/graph.py` | Building the dependency graph and detecting cycles |
 | `core/flow/invoke.py` | Calling one hook |
@@ -89,7 +90,7 @@ that block the same event loop cannot overlap their waits. Read about
 |---|---|---|---|
 | `test/` | `running` and `unit` | `core` | none |
 | `config/` | `Settings` | `core` | pydantic-settings |
-| `web/asgi/` | The protocol layer: the type of an ASGI application, and `dispatch` | nothing but the standard library | none |
+| `web/asgi/` | `Application`, `connection_context` and `dispatch` | `core` | none |
 | `web/asgi/app/` | Application units, endpoint table and request handling | `core`, `web.asgi` | pydantic, python-multipart for multipart uploads |
 | `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn, wsproto |
 
@@ -112,6 +113,18 @@ Three more constraints are asserted by `tests/test_layering.py`:
 
 When two extensions need the same thing, it is extracted into their common parent, rather
 than one depending on the other — that is why `dispatch` lives in `web/asgi`.
+
+## Why count only the entry unit?
+
+An [execution context](context.md) increments one counter on the entry unit's `start` record.
+Shutdown closes admission and waits for zero. During the wait the unit stays `entered`, so
+existing graph edges protect the pool it uses. Cancelling the wait leaves the unit usable.
+It moves to `leaving` when shutdown hooks begin.
+
+Registration and release each cost O(1) on average regardless of graph size. Writes stay
+local and reads walk at most the nesting depth. Binding maps, resource lists and waiters are
+allocated on demand. Inheriting a reference lets a child task read bindings. Explicitly
+entering a child execution makes the parent wait for it.
 
 ## How a request runs
 
@@ -230,6 +243,7 @@ cannot carry go to the event loop's exception handler.
 6. `stop()` is the single reclamation path, shared by success and failure, and is idempotent.
    It undoes the `start` records it reclaims, so the graph can start again.
 7. A unit is never stopped while a unit that depends on it is starting, running or stopping.
+   Once eligible to stop, it waits for registered executions to leave.
 8. A failed `start()` returns only after releasing what it brought up.
 9. Cycles are reported before any hook runs.
 10. The framework knows no shells; hosting is either a context manager or the three explicit

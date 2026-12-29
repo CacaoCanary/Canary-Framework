@@ -263,3 +263,33 @@ async def test_a_crash_while_starting_is_raised_as_it_is(monkeypatch: pytest.Mon
         async with Hello():
             raise AssertionError("unreachable")
     assert events == ["db start", "db stop"]
+
+
+async def test_plain_asgi_has_an_isolated_execution_until_the_response_finishes() -> None:
+    from canary_framework import Context, Key
+
+    key = Key[str]()
+    completed: list[str] = []
+
+    async def plain(
+        scope: _Message,
+        receive: Callable[[], Awaitable[_Message]],
+        send: Callable[[_Message], Awaitable[None]],
+    ) -> None:
+        ctx = Context.current()
+        assert ctx is not None and ctx.get(key) is None
+        ctx.bind(key, scope["path"])
+        await hello(scope, receive, send)
+        completed.append(scope["path"])
+
+    class External(Server):
+        port = 0
+
+        @init
+        def mount(self) -> None:
+            self.app = plain
+
+    async with running(External) as server, httpx.AsyncClient() as client:
+        for index in range(2):
+            assert (await client.get(_url(server, f"/{index}"))).status_code == 200
+    assert completed == ["/0", "/1"]

@@ -4,6 +4,11 @@
 `Annotated[T, Inject(provider)]` 指定谁来提供它。并发请求各自拿到自己的值。WebSocket
 接口以整条连接为单位，共享同一批提供者的结果直到连接结束。
 
+接口或提供者可以直接声明 `ctx: Context`，从 `canary_framework` 导入。这个形参不会出现在
+OpenAPI 中。接口拿到 `call`，提供者拿到它声明的作用域，默认是 `request`。
+`Context.current()` 始终指向当前最内层，因此提供者要把资源留到发送结束时，使用传入的
+`ctx.enter()` 或 `request.enter()`。两者都由[执行上下文](../context.md)回收。
+
 ## 提供者与依赖关系
 
 接口和 `greeting` 都要读取语言。连发两次请求，数一数 `Language` 实际调用几次。运行这个例子需要 `pip install "canary-framework[app]" httpx`。

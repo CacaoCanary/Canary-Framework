@@ -143,7 +143,8 @@ asyncio.run(main())
 ## 请求标识和完成事件
 
 HTTP 请求与 WebSocket 连接都可以通过 `request_id()` 和 `scope["canary.request_id"]`
-取到关联标识。请求上下文之外 `request_id()` 返回 `None`，派生任务会继承创建时的上下文。
+取到关联标识。请求上下文之外 `request_id()` 返回 `None`。
+派生任务可以读取继承的[执行上下文](../context.md)，该执行结束后再读取只会得到 `None`。
 请求只携带一个符合 `[A-Za-z0-9._:-]{1,128}` 的 `X-Request-ID` 时会沿用它，其余情况生成新标识。
 标识只用于关联日志。HTTP 响应和支持自定义响应头的 WebSocket 握手都会带上这个头。
 
@@ -164,6 +165,9 @@ HTTP 请求与 WebSocket 连接都可以通过 `request_id()` 和 `scope["canary
 按协议、方法、路由模板、状态码和结果分组。未应答的状态码记为 0，未匹配路由用
 `<unmatched>`。每个 Monitor 默认保留 1024 个组合，达到 `max_series` 后新增组合按协议归入
 `<overflow>`。数据保留到作用域销毁，多进程部署时每个进程有各自的统计。
+
+快照中的 `active_contexts` 是直接登记到该单元的执行数，依赖不会重复计数。
+`draining` 表示单元已拒绝新执行，正在等待现有执行结束。
 
 `monitor.snapshot()` 返回按依赖在前排列的单元列表，图内编号可区分同名类。每个阶段记录当前
 `state`，最近一次的 `enter_result`、`leave_result` 和对应的 `enter_seconds`、`leave_seconds`。

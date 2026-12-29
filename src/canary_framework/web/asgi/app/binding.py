@@ -14,10 +14,10 @@ from typing import Any
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_core import to_json
 
-from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
+from canary_framework.core import Canary, Context, DeclarationError, Key, deps_of, scope_of
 from canary_framework.web.asgi.app.forms import UploadFile
 from canary_framework.web.asgi.app.http import HTTPError, Request, Response
-from canary_framework.web.asgi.app.injection import Inject, Lifetime, provide
+from canary_framework.web.asgi.app.injection import Inject, Lifetime, Resolver, resolver
 from canary_framework.web.asgi.app.params import base_type, non_nullable, split_source
 from canary_framework.web.asgi.app.routes import WEBSOCKET, Route
 from canary_framework.web.asgi.app.sync import run_sync
@@ -70,7 +70,7 @@ class Param:
         self.annotation = annotation
         self.default = default
         self._provider = provider
-        if source in ("request", "websocket", "inject"):
+        if source in ("request", "websocket", "context", "inject"):
             return
         inner = base_type(non_nullable(annotation))
         self._many = typing.get_origin(inner) in _MANY or inner in _MANY
@@ -99,7 +99,7 @@ class Param:
 
         请求是否必须带上它，即它没有默认值。
         """
-        return self.source != "inject" and self.default is _MISSING
+        return self.source not in ("inject", "context") and self.default is _MISSING
 
     def __repr__(self) -> str:
         return f"<Param {self.name} from {self.source}>"
@@ -219,26 +219,24 @@ class Endpoint:
     async def _bind(self, connection: Request | WebSocket) -> dict[str, Any]:
         errors: list[dict[str, Any]] = []
         arguments = await _read(self.params, connection, errors)
-        # 先整棵树校验，再按依赖顺序求值。缓存只活在这次调用中，多个形参共用同一个值。
-        inputs = [await _read(p.params, connection, errors) for p in self._providers]
+        # 校验全部输入后再求值。计划中的提供者本身就是其所属 Context 中的键。
+        inputs = [await _read(p.params, connection, errors, p.scope) for p in self._providers]
         if errors:
             raise HTTPError(422, errors)
         if self._providers:
-            resolved: dict[_Provider, Any] = {}
             for provider, values in zip(self._providers, inputs, strict=True):
-                _inject(provider.params, values, resolved)
-                resolved[provider] = await provide(
-                    provider.call, values, connection, provider.scope
-                )
-            _inject(self.params, arguments, resolved)
+                ctx = connection._context(provider.scope)
+                _inject(provider.params, values, ctx)
+                ctx.bind(provider, await provider.resolve(values, ctx))
+            _inject(self.params, arguments, connection._context("call"))
         return arguments
 
 
 @dataclasses.dataclass(eq=False, slots=True)
-class _Provider:
+class _Provider(Key[Any]):
     """One provider in the execution plan, shared by all parameters that request it."""
 
-    call: Callable[..., Any]
+    resolve: Resolver
     scope: Lifetime
     params: tuple[Param, ...]
 
@@ -279,7 +277,7 @@ class _Plan:
             markers = [m for m in getattr(annotation, "__metadata__", ()) if isinstance(m, Inject)]
             annotation, explicit = split_source(annotation, f"{where}.{name}")
             base = base_type(annotation)
-            if explicit and (markers or base is Request or base is WebSocket):
+            if explicit and (markers or base is Request or base is WebSocket or base is Context):
                 raise DeclarationError(f"{where}: conflicting sources for {name}")
             if markers:
                 if len(markers) > 1 or parameter.default is not _MISSING:
@@ -296,6 +294,8 @@ class _Plan:
             if explicit:
                 source = explicit.source
                 alias = explicit.alias or (name.replace("_", "-") if source == "header" else name)
+            elif base is Context:
+                source = "context"
             elif base is Request:
                 source = "request"
             elif base is WebSocket:
@@ -356,25 +356,29 @@ class _Plan:
         self._active.add(key)
         params, _ = self.parameters(call, getattr(call, "__qualname__", repr(call)), marker.scope)
         self._active.remove(key)
-        provider = self.providers[key] = _Provider(call, marker.scope, params)
+        provider = self.providers[key] = _Provider(resolver(call), marker.scope, params)
         return provider
 
 
-def _inject(
-    params: tuple[Param, ...], arguments: dict[str, Any], resolved: dict[_Provider, Any]
-) -> None:
+def _inject(params: tuple[Param, ...], arguments: dict[str, Any], ctx: Context) -> None:
     for param in params:
         if param._provider is not None:
-            arguments[param.name] = resolved[param._provider]
+            arguments[param.name] = ctx.get(param._provider)
 
 
 async def _read(
-    params: tuple[Param, ...], connection: Request | WebSocket, errors: list[dict[str, Any]]
+    params: tuple[Param, ...],
+    connection: Request | WebSocket,
+    errors: list[dict[str, Any]],
+    scope: Lifetime = "call",
 ) -> dict[str, Any]:
     arguments: dict[str, Any] = {}
     for param in params:
         source = param.source
         if source == "inject":
+            continue
+        if source == "context":
+            arguments[param.name] = connection._context(scope)
             continue
         if source in ("request", "websocket"):
             arguments[param.name] = connection

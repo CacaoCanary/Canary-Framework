@@ -9,8 +9,15 @@ import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any, Never
 
-from canary_framework.core import Canary, DeclarationError, LifecycleError, init, scope_of, start
-from canary_framework.web.asgi import Application
+from canary_framework.core import (
+    Canary,
+    DeclarationError,
+    LifecycleError,
+    init,
+    scope_of,
+    start,
+)
+from canary_framework.web.asgi import Application, connection_context
 from canary_framework.web.asgi.app.binding import Endpoint, invoke, respond
 from canary_framework.web.asgi.app.http import ClientDisconnect, HTTPError, Request, Response
 from canary_framework.web.asgi.app.middleware import Chain, answer, connect, layers_of
@@ -85,8 +92,7 @@ class App(Canary):
 
         ASGI 入口。请求交给 :attr:`app`；lifespan 消息用来启动与回收这个单元所在的图。
 
-        :raises LifecycleError: 单元还没有 ``init``——既没有被 Canary 启动，服务器也没有发过
-            lifespan 消息。
+        :raises LifecycleError: 单元还没启动、正在停止或已经停止。
         """
         if scope["type"] == "lifespan":
             await self._lifespan(receive, send)
@@ -99,7 +105,8 @@ class App(Canary):
                 f"Start it ('async with app:', or a Server unit that depends on it), "
                 f"or let the ASGI server send lifespan messages."
             ) from None
-        await app(scope, receive, send)
+        async with connection_context(scope, self):
+            await app(scope, receive, send)
 
     async def _lifespan(self, receive: _Receive, send: _Send) -> None:
         """由服务器的 lifespan 消息驱动这张图；已经由 Canary 启动的，只应答、不重复驱动。"""
@@ -194,8 +201,8 @@ class _Web:
         while True:
             try:
                 # 接口和错误处理器各有自己的作用域。将异常交给处理器之前先让资源看到它。
-                async with request._lifetime("request"):
-                    async with request._lifetime("call"):
+                async with request._begin("request"):
+                    async with request._begin("call"):
                         if failure is None:
                             response = await self._answer(request)
                         else:
@@ -245,8 +252,8 @@ class _Web:
         """
         socket = WebSocket(scope, receive, send)
         try:
-            async with socket._lifetime("request"):
-                async with socket._lifetime("call"):
+            async with socket._begin("request"):
+                async with socket._begin("call"):
                     await self._serve_socket(socket)
                 await socket.close()
         except WebSocketClosedError:

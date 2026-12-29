@@ -8,12 +8,24 @@ The extensions document their own API: [Testing](extensions/test.md),
 ```python
 from canary_framework import (
     Canary, dep,                                  # declaration
+    Context, Key,                                 # one execution
     init, start, stop, Phase,                     # phases
     enter, leave, Scope, scope_of, deps_of,       # engine
     CanaryError, DeclarationError, ConstructionError,
     CircularDependencyError, LifecycleError,      # exceptions
 )
 ```
+
+## [Execution contexts](context.md)
+
+| API | Meaning |
+|---|---|
+| `async with Context(unit) as ctx` | Register one execution on a running unit. Shutdown refuses new work and waits for existing executions. Omit the unit for an independent execution. |
+| `Context.current()` | Innermost active execution or `None`. |
+| `ctx.child(owner=None)` | Create a child. Entry registers it and can hold another running unit. |
+| `key = Key[T]()` | Typed key compared by identity. |
+| `ctx.bind(key, value)` / `ctx.get(key)` | Write locally and read the nearest binding along the parent chain. A miss returns `None`. |
+| `await ctx.enter(manager)` | Borrow from a sync or async context manager. Release in reverse order in the same task. |
 
 ## Declaration
 

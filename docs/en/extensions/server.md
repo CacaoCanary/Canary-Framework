@@ -65,6 +65,10 @@ Once the context opens, requests can reach the assigned port. After shutdown `po
 to its declared value. Read it again after a restart. Use [ASGITransport](app.md#trace) for
 parameter binding tests. A real socket lets you test binding, listening and shutdown.
 
+Each HTTP request and WebSocket connection has its own [execution context](../context.md).
+Even a plain ASGI app can use `Context.current()`. The server signals long-lived connections
+to close before the application waits for executions to finish and return resources.
+
 ## Depending is serving
 
 ```python

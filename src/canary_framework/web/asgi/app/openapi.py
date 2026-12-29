@@ -119,7 +119,7 @@ def _inputs(params: Iterable[Param]) -> Iterator[Param]:
     for param in params:
         if param.source == "inject":
             yield from _inputs(param.inputs)
-        elif param.source not in ("request", "websocket"):
+        elif param.source not in ("request", "websocket", "context"):
             yield param
 
 

@@ -19,11 +19,17 @@ async def running[T: Canary](
 
     构造一个新的 *root*，登记替身，启动整张图；退出时回收::
 
+        from canary_framework import Context, Key
+
+        device_id = Key[int]()
         async with running(TelemetryDaemon, {Clock: ManualClock()}) as daemon:
-            ...
+            async with Context(daemon) as job:
+                job.bind(device_id, 42)
+                await daemon.collect()
 
     替身经 ``Scope.provide`` 登记，因此被替换的单元不会被构造，替身按自身的类型参与生命
     周期：运行自己的钩子，进入自己声明的依赖。每次调用都是一张新的图。
+    和生产宿主一样，图与执行分开。一次测试可以在同一张图上并发进入多个 Context。
 
     :param root: 根单元的类型，无参构造。
     :param doubles: 被替换的类型到替身。替身必须是该类型的实例。

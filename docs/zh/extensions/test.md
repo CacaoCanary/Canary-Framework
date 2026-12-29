@@ -71,6 +71,9 @@ async def test_alerts_fire_after_the_window() -> None:
 - 替身按自身的类型参与生命周期：运行自己的钩子，进入自己声明的依赖；
 - 替身必须是被替换类型的实例，否则在任何单元启动之前抛出 `TypeError`。
 
+在 `running(Worker)` 内用 `async with Context(worker) as job` 进入[单次执行](../context.md)。
+同一张测试图可以并发执行多次，各自绑定数据和归还资源。
+
 ## `unit`：按类型取回单元
 
 ```python

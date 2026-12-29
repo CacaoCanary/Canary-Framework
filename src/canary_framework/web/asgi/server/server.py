@@ -9,16 +9,37 @@ import asyncio
 import contextlib
 import os
 import socket
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping
 from typing import Any, ClassVar
 
 import uvicorn
 
 from canary_framework.core import Canary, LifecycleError, deps_of, scope_of, start, stop
-from canary_framework.web.asgi import Application, dispatch
+from canary_framework.web.asgi import Application, connection_context, dispatch
 
 #: 不能当作类参数传给 uvicorn 的选项：它们在这里另有归属。
 _OWNED = frozenset({"app", "host", "port", "uds", "fd", "reload", "workers"})
+
+
+type _Message = MutableMapping[str, Any]
+
+
+def _connections(app: Application) -> Application:
+    """Give even a plain ASGI application a fresh execution per connection."""
+
+    async def serve(
+        scope: _Message,
+        receive: Callable[[], Awaitable[_Message]],
+        send: Callable[[_Message], Awaitable[None]],
+    ) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await app(scope, receive, send)
+            return
+        # Server 的 @stop 要先通知长连接关闭，连接不能阻塞该钩子的进入。
+        async with connection_context(scope):
+            await app(scope, receive, send)
+
+    return serve
 
 
 class Server(Canary):
@@ -139,7 +160,7 @@ class Server(Canary):
         # WebSocket 默认用 wsproto：uvicorn 的 websockets-sansio 实现在应用以 HTTP 响应拒绝握手
         # 时，误报一条 "ASGI callable returned without completing handshake." 的错误日志。
         options = {"log_config": None, "lifespan": "off", "ws": "wsproto", **self.__canary_server__}
-        server = self._uvicorn = _Uvicorn(uvicorn.Config(app, **options))
+        server = self._uvicorn = _Uvicorn(uvicorn.Config(_connections(app), **options))
         serving = self._serving = asyncio.create_task(server.serve(sockets=[sock]))
         ready = asyncio.create_task(server.ready.wait())
         try:

@@ -7,12 +7,24 @@
 ```python
 from canary_framework import (
     Canary, dep,                                  # 声明
+    Context, Key,                                 # 单次执行
     init, start, stop, Phase,                     # 阶段
     enter, leave, Scope, scope_of, deps_of,       # 引擎
     CanaryError, DeclarationError, ConstructionError,
     CircularDependencyError, LifecycleError,      # 异常
 )
 ```
+
+## [执行上下文](context.md)
+
+| API | 语义 |
+|---|---|
+| `async with Context(unit) as ctx` | 在已启动单元上登记一次执行。停机拒绝新执行，等待已有执行退出。省略单元时创建独立执行。 |
+| `Context.current()` | 最内层有效执行，或 `None`。 |
+| `ctx.child(owner=None)` | 创建子执行，进入时才登记。可附加另一个已启动单元。 |
+| `key = Key[T]()` | 按对象身份区分的类型化键。 |
+| `ctx.bind(key, value)` / `ctx.get(key)` | 本层写入，沿父链就近读取。缺失时返回 `None`。 |
+| `await ctx.enter(manager)` | 借用同步或异步上下文管理器的值。退出时同任务逆序释放。 |
 
 ## 声明
 

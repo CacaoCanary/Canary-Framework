@@ -15,6 +15,7 @@ from collections.abc import (
     Mapping,
     MutableMapping,
 )
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from email.utils import format_datetime
@@ -26,8 +27,9 @@ from urllib.parse import parse_qs, quote
 
 from pydantic_core import to_json
 
+from canary_framework.core import Context, LifecycleError
 from canary_framework.web.asgi.app.forms import FormData, FormError, parse_form
-from canary_framework.web.asgi.app.injection import Resources
+from canary_framework.web.asgi.app.injection import Lifetime
 from canary_framework.web.asgi.app.sync import run_sync
 
 type _Message = MutableMapping[str, Any]
@@ -122,16 +124,17 @@ class HTTPError(Exception):
         super().__init__(f"{status}: {self.detail}")
 
 
-class Connection(Resources):
+class Connection:
     """What a request and a WebSocket connection share: the scope, headers, query and path.
 
     HTTP 请求与 WebSocket 连接共有的部分：scope、请求头、Cookie、查询参数、路径参数。
     """
 
-    __slots__ = ("_cookies", "_headers", "_query", "path_params", "scope")
+    __slots__ = ("_call", "_cookies", "_headers", "_query", "_request", "path_params", "scope")
 
     def __init__(self, scope: MutableMapping[str, Any]) -> None:
-        super().__init__()
+        self._request: Context | None = None
+        self._call: Context | None = None
         #: ASGI 的 scope，原样。
         self.scope = scope
         #: 路径参数，校验之前的字符串。
@@ -139,6 +142,31 @@ class Connection(Resources):
         self._headers: Headers | None = None
         self._query: dict[str, list[str]] | None = None
         self._cookies: dict[str, str] | None = None
+
+    def _begin(self, scope: Lifetime) -> Context:
+        """Open a fresh pair of nested contexts for each handling attempt."""
+        parent = Context.current()
+        ctx = parent.child() if parent is not None else Context()
+        if scope == "request":
+            self._request = ctx
+        else:
+            self._call = ctx
+        return ctx
+
+    def _context(self, scope: Lifetime) -> Context:
+        ctx = self._request if scope == "request" else self._call
+        if ctx is None or scope not in ("request", "call"):
+            raise LifecycleError(f"outside the {scope!r} context")
+        return ctx
+
+    async def enter[T](
+        self,
+        manager: AbstractAsyncContextManager[T] | AbstractContextManager[T],
+        *,
+        scope: Lifetime = "request",
+    ) -> T:
+        """Keep a resource through the response or just the handler call."""
+        return await self._context(scope).enter(manager)
 
     @property
     def path(self) -> str:

@@ -149,7 +149,8 @@ Configure timeouts on blocking drivers too, since cancelling the wait cannot sto
 
 HTTP requests and WebSocket connections have a correlation ID available through `request_id()`
 and `scope["canary.request_id"]`. Outside the monitored context `request_id()` returns `None`.
-Child tasks inherit the context at creation. A single `X-Request-ID` matching
+Child tasks can read the inherited [execution context](../context.md) until it closes.
+Later calls return `None`. A single `X-Request-ID` matching
 `[A-Za-z0-9._:-]{1,128}` is reused. All other requests get a generated ID. Use the ID only for
 correlation. HTTP responses and WebSocket handshakes supporting custom headers include the ID.
 
@@ -171,6 +172,9 @@ grouped by protocol, method, route template, status and outcome. A missing statu
 0 and unmatched routes use `<unmatched>`. Each Monitor retains up to `max_series` combinations
 (1024 by default). Further combinations share one `<overflow>` bucket per protocol. Totals live
 for the scope's lifetime. Each worker process has independent metrics.
+
+`active_contexts` counts executions registered directly on the unit. Dependencies are counted
+only when used as entry units. `draining` means admission has closed while existing work finishes.
 
 `monitor.snapshot()` lists units in dependency order. IDs distinguish units with identical class
 names. Each phase includes the current `state`, latest `enter_result`, `leave_result` and their

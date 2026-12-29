@@ -11,7 +11,7 @@ import httpx
 import pytest
 from websockets.asyncio.client import connect
 
-from canary_framework import Canary, DeclarationError, dep, init
+from canary_framework import Canary, Context, DeclarationError, dep, init
 from canary_framework.web.asgi.app import (
     App,
     Connection,
@@ -85,7 +85,10 @@ class Api(OpenAPI):
 
     @websocket("/teams/{id}")
     @use(Access)
-    async def join(self, socket: WebSocket, name: Annotated[str, Inject(Subscription)]) -> None:
+    async def join(
+        self, socket: WebSocket, ctx: Context, name: Annotated[str, Inject(Subscription)]
+    ) -> None:
+        assert ctx is Context.current() and request_id() == "chat"
         await socket.send(name)
 
     @post("/import")

@@ -119,7 +119,7 @@ app = FastAPI(lifespan=lifespan)
 
 | 安装项 | 包含的能力 |
 |---|---|
-| `core`（默认） | 依赖注入、生命周期和[测试辅助](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) |
+| `core`（默认） | 依赖注入、生命周期、[执行上下文](docs/zh/context.md)和[测试辅助](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) |
 | `config` | [配置管理](https://cacaocanary.github.io/Canary-Framework/zh/extensions/config/) |
 | `app` | [ASGI 应用](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/)，含表单、文件上传和 OpenAPI |
 | `server` | [ASGI 服务器](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/)，含 WebSocket 支持 |

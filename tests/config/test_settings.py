@@ -99,3 +99,23 @@ async def test_frozen_settings_still_join_the_graph() -> None:
         assert root.config.dsn == "sqlite://"
         with pytest.raises(ValidationError):
             root.config.dsn = "changed"
+
+
+async def test_execution_keys_do_not_become_settings_or_change_test_doubles() -> None:
+    from canary_framework import Context, Key
+
+    class Config(Settings):
+        region = Key[str]()
+        default_region: str = "global"
+
+    class Root(Canary):
+        config = dep(Config)
+
+    config = Config(default_region="test")
+    async with running(Root, {Config: config}) as root:
+        async with Context(root.config) as first:
+            first.bind(Config.region, "local")
+            assert first.get(root.config.region) == "local"
+        async with Context(root) as second:
+            assert second.get(Config.region) is None
+        assert root.config.model_dump() == {"default_region": "test"}

@@ -22,12 +22,13 @@ from collections.abc import Awaitable
 from time import perf_counter
 
 from canary_framework.core.errors import LifecycleError
+from canary_framework.core.flow.context import check_wait
 from canary_framework.core.flow.graph import closure, include
 from canary_framework.core.flow.invoke import invoke
 from canary_framework.core.flow.leave import rollback, wait_all
 from canary_framework.core.flow.scope import Scope, State, scope_of
 from canary_framework.core.meta.introspect import hooks_of
-from canary_framework.core.meta.phase import Phase
+from canary_framework.core.meta.phase import Phase, start
 
 
 async def enter(unit: object, phase: Phase) -> None:
@@ -60,9 +61,11 @@ async def _run(scope: Scope, phase: Phase, nodes: list[type]) -> None:
     等待它们回滚完毕：取消之前已发生的真实失败优先抛出；否则照常抛出取消，离开钩子的失败
     交给事件循环的异常处理器——取消本身无法携带它们。
     """
-    for cls in nodes:  # 正在离开的节点先离开完，再决定是否认领
-        while (leaving := scope.track(cls, phase).leaving) is not None:
-            await asyncio.wait([leaving])
+    # 等待期间，已检查过的依赖也可能开始离开。整批等待后重新检查再认领。
+    while leaving := [f for cls in nodes if (f := scope.track(cls, phase).leaving) is not None]:
+        if phase.name == start.name:
+            check_wait(scope, nodes[-1])
+        await asyncio.wait(leaving)
     loop = asyncio.get_running_loop()
     outcomes: dict[type, asyncio.Future[None]] = {}
     claimed: list[type] = []
@@ -170,7 +173,7 @@ def _require_predecessor(scope: Scope, cls: type, phase: Phase) -> None:
 
     单元尚未进入前驱阶段时抛出 :class:`LifecycleError`，以免一个阶段被静默跳过。
     """
-    if phase.after is not None and scope.track(cls, phase.after).state is not State.ENTERED:
+    if phase.after is not None and not scope.track(cls, phase.after).accepting:
         raise LifecycleError(f"{cls.__name__}: {phase.after} has not run, call it before {phase}")
 
 

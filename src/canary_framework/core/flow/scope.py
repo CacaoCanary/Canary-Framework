@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import enum
 import inspect
 from asyncio import Future
@@ -38,6 +39,28 @@ class State(enum.Enum):
 IN_USE = frozenset({State.ENTERING, State.ENTERED, State.FAILED, State.LEAVING})
 
 
+class Users:
+    """Count active executions. Only a drain needs a waiter."""
+
+    __slots__ = ("_idle", "count")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._idle: Future[None] | None = None
+
+    def release(self) -> None:
+        self.count -= 1
+        if not self.count and self._idle is not None:
+            self._idle.set_result(None)
+            self._idle = None
+
+    async def wait(self) -> None:
+        if self.count:
+            if self._idle is None:
+                self._idle = asyncio.get_running_loop().create_future()
+            await asyncio.shield(self._idle)
+
+
 @dataclass(slots=True)
 class Track:
     """One unit's standing in one phase.
@@ -46,6 +69,7 @@ class Track:
     """
 
     state: State = State.IDLE
+    users: Users | None = None
     #: 进入钩子开始后的单元本身；离开钩子运行时取走。不为 ``None`` 即持有该阶段获取的东西。
     unit: object | None = None
     #: 本次进入的结果，依赖者等待它：成功、失败或取消。
@@ -59,6 +83,16 @@ class Track:
     enter_seconds: float | None = None
     leave_result: str | None = None
     leave_seconds: float | None = None
+
+    @property
+    def accepting(self) -> bool:
+        """The phase is fully entered, and no leave has claimed it."""
+        return self.state is State.ENTERED and self.leaving is None
+
+    @property
+    def draining(self) -> bool:
+        """Admission has closed, but leave hooks have not started."""
+        return self.leaving is not None and self.state is State.ENTERED
 
     def reset(self) -> None:
         """Return to idle. A leave still carrying on to the dependencies stays recorded.
