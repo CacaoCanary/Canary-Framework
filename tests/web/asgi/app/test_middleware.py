@@ -13,18 +13,22 @@ from canary_framework import Canary, DeclarationError, dep, init, start, stop
 from canary_framework.test import running
 from canary_framework.web.asgi.app import (
     App,
+    CallNext,
+    Connection,
+    Guard,
     HTTPError,
+    Middleware,
     Request,
     Response,
     Router,
+    SocketNext,
     WebSocket,
     error,
     get,
     post,
+    use,
     websocket,
 )
-from canary_framework.web.asgi.app.http import Connection
-from canary_framework.web.asgi.app.middleware import CallNext, Guard, Middleware, SocketNext, use
 
 pytestmark = pytest.mark.functional
 
