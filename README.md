@@ -185,7 +185,7 @@ breaking changes before 2.0, and removals are deprecated for at least one minor 
   where it does not, and a measured comparison with dishka, dependency-injector, injector and
   FastAPI `Depends`
 - [Documentation](https://cacaocanary.github.io/Canary-Framework/) —
-  [What's new in 1.3](https://cacaocanary.github.io/Canary-Framework/whats-new/),
+  [What's new in 1.4](https://cacaocanary.github.io/Canary-Framework/whats-new/),
   [patterns](https://cacaocanary.github.io/Canary-Framework/patterns/),
   [upgrading from 0.9.x](https://cacaocanary.github.io/Canary-Framework/upgrading-from-0.9/)
 - Complete examples — five projects of deliberately different shapes, from an HTTP API to a

@@ -2,10 +2,10 @@ name: PR title
 
 # squash 合并时 PR 标题即 main 上的提交信息，因此标题必须符合 conventional commits；
 # 同时按类型打 label，供 .github/release.yml 给发布说明分组。
-# 使用 pull_request_target 以便给来自 fork 的 PR 打 label；本 workflow 不检出也不执行 PR 的代码。
+# 所有 PR 都检查标题，不检出代码。来自 fork 和 Dependabot 的只读令牌不写入标签。
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
@@ -21,6 +21,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TITLE: ${{ github.event.pull_request.title }}
           NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           PATTERN='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)(\([a-z0-9./_-]+\))?(!)?: .+'
           if ! [[ "$TITLE" =~ $PATTERN ]]; then
@@ -30,6 +32,9 @@ jobs:
           TYPE="${BASH_REMATCH[1]}"
           BREAKING="${BASH_REMATCH[3]}"
 
+          if [[ "$HEAD_REPO" != "$GH_REPO" || "$PR_AUTHOR" == "dependabot[bot]" ]]; then
+            exit 0
+          fi
           case "$TYPE" in
             feat) LABEL=enhancement ;;
             fix) LABEL=bug ;;
