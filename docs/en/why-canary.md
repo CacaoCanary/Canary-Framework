@@ -25,12 +25,14 @@ nothing else differs.
   can start again after `stop()`. Further phases are one line: `Phase("migrate", after=init)`.
 - **Typed attributes instead of lookups.** `self.db` is a `Database` to the type checker, with no
   container call and no annotation to repeat.
+- **Per-request resources in web applications.** Keep the shared pool in the application
+  graph and use [`Inject`](extensions/injection.md) to borrow a connection for one HTTP request
+  or WebSocket connection. With FastAPI, use `Depends` as shown below.
 
 ## Where it does not
 
-- **Request-scoped objects.** Canary has one instance per type per graph and no request scope.
-  Use your web framework for per-request values — FastAPI's `Depends` combines well with Canary,
-  see below — or a library with scopes such as dishka.
+- **Arbitrary nested scopes in the core.** The graph has one instance per type. Request and
+  call lifetimes belong to the Web extension.
 - **Domain classes that must not know about a framework.** Units subclass `Canary`. dishka,
   dependency-injector and injector wire plain classes through their `__init__` instead.
 - **A number of instances known only at run time, or constructor arguments.** Units are

@@ -1,145 +1,312 @@
-"""Requests, responses, and the error that becomes a response.
-
-请求、响应，以及会变成响应的那个异常。
-"""
+"""HTTP connections, request bodies, responses and streaming."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping
+import asyncio
+import mimetypes
+import re
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    MutableMapping,
+)
+from dataclasses import dataclass
+from datetime import datetime
+from email.utils import format_datetime
 from http import HTTPStatus
-from typing import Any
-from urllib.parse import parse_qs
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import parse_qs, quote
 
 from pydantic_core import to_json
+
+from canary_framework.web.asgi.app.forms import FormData, FormError, parse_form
+from canary_framework.web.asgi.app.injection import Resources
+from canary_framework.web.asgi.app.sync import run_sync
 
 type _Message = MutableMapping[str, Any]
 type _Receive = Callable[[], Awaitable[_Message]]
 type _Send = Callable[[_Message], Awaitable[None]]
+type _Fields = Mapping[str, str] | Iterable[tuple[str, str]]
+type _SameSite = Literal["lax", "strict", "none"] | None
 
 _JSON = "application/json"
 _TEXT = "text/plain; charset=utf-8"
 _BYTES = "application/octet-stream"
+_FORM_LIMIT = 16 * 1024 * 1024
+
+
+class Headers(MutableMapping[str, str]):
+    """Case-insensitive headers preserving every occurrence on the wire.
+
+    按名字赋值覆盖同名头，add 追加一条，getlist 读取每一条。单值读取时合并同名头，Set-Cookie 取最后一条。
+    """
+
+    def __init__(self, fields: _Fields | None = None) -> None:
+        self._values: dict[str, list[str]] = {}
+        if isinstance(fields, Headers):
+            fields = fields.multi_items()
+        elif isinstance(fields, Mapping):
+            fields = fields.items()
+        if fields is not None:
+            for name, value in fields:
+                self.add(name, value)
+
+    def __getitem__(self, key: str) -> str:
+        key = key.lower()
+        values = self._values[key]
+        if key == "set-cookie":
+            return values[-1]
+        return ("; " if key == "cookie" else ", ").join(values)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __setitem__(self, key: str, value: str) -> None:
+        self._values[key.lower()] = [value]
+
+    def __delitem__(self, key: str) -> None:
+        del self._values[key.lower()]
+
+    def add(self, name: str, value: str) -> None:
+        """Append a header without replacing earlier values."""
+        self._values.setdefault(name.lower(), []).append(value)
+
+    def getlist(self, name: str) -> list[str]:
+        """Return all values of a header without joining them."""
+        return list(self._values.get(name.lower(), ()))
+
+    def multi_items(self) -> Iterator[tuple[str, str]]:
+        """Yield every name/value pair, including repeated ones."""
+        for name, values in self._values.items():
+            for value in values:
+                yield name, value
+
+    def copy(self) -> Headers:
+        return Headers(self)
+
+    def _raw(self) -> list[tuple[bytes, bytes]]:
+        fields = []
+        for name, value in self.multi_items():
+            if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9a-z-]+", name) or re.search(
+                r"[\x00-\x08\x0a-\x1f\x7f]", value
+            ):
+                raise ValueError(f"Invalid response header {name!r}")
+            fields.append((name.encode("ascii"), value.encode("latin-1")))
+        return fields
+
+
+class ClientDisconnect(Exception):  # noqa: N818 — 与 ASGI 生态使用的异常名一致
+    """The HTTP client disconnected before the exchange finished."""
 
 
 class HTTPError(Exception):
     """An error that is answered with a status code.
 
-    会被应答成一个状态码的异常，在接口、服务或任何被调用到的地方抛出都可以::
-
-        raise HTTPError(404, "no such reader")
-
-    响应体是 ``{"detail": detail}``。路由不匹配（404）、方法不允许（405）、参数校验失败
-    （422）也是它，所以 ``@error(HTTPError)`` 能统一改写它们的样子。
-
-    :param status: HTTP 状态码。
-    :param detail: 写进响应体的说明，任何能序列化成 JSON 的值。省略时是状态码的标准短语。
-    :param headers: 附加的响应头。
+    在路由、校验、接口或服务中抛出，由应用转换为响应。用 @error(HTTPError) 可以统一改写。
     """
 
-    def __init__(
-        self, status: int, detail: Any = None, *, headers: Mapping[str, str] | None = None
-    ) -> None:
+    def __init__(self, status: int, detail: Any = None, *, headers: _Fields | None = None) -> None:
         self.status = status
         self.detail = HTTPStatus(status).phrase if detail is None else detail
-        self.headers = dict(headers or {})
+        self.headers = Headers(headers)
         super().__init__(f"{status}: {self.detail}")
 
 
-class Connection:
+class Connection(Resources):
     """What a request and a WebSocket connection share: the scope, headers, query and path.
 
-    HTTP 请求与 WebSocket 连接共有的部分：scope、请求头、查询参数、路径参数。
+    HTTP 请求与 WebSocket 连接共有的部分：scope、请求头、Cookie、查询参数、路径参数。
     """
 
-    __slots__ = ("_headers", "_query", "path_params", "scope")
+    __slots__ = ("_cookies", "_headers", "_query", "path_params", "scope")
 
     def __init__(self, scope: MutableMapping[str, Any]) -> None:
+        super().__init__()
         #: ASGI 的 scope，原样。
         self.scope = scope
         #: 路径参数，校验之前的字符串。
         self.path_params: dict[str, str] = {}
-        self._headers: dict[str, str] | None = None
+        self._headers: Headers | None = None
         self._query: dict[str, list[str]] | None = None
+        self._cookies: dict[str, str] | None = None
 
     @property
     def path(self) -> str:
-        """请求路径，已解码，不含查询串。"""
+        """The decoded path without the query string."""
         return str(self.scope["path"])
 
     @property
-    def headers(self) -> Mapping[str, str]:
-        """请求头，名字小写。同名的头用 ``", "`` 连接。"""
+    def headers(self) -> Headers:
+        """Case-insensitive headers, including repeated fields."""
         if self._headers is None:
-            headers: dict[str, str] = {}
-            for raw_name, raw_value in self.scope["headers"]:
-                name, value = raw_name.decode("latin-1"), raw_value.decode("latin-1")
-                headers[name] = f"{headers[name]}, {value}" if name in headers else value
-            self._headers = headers
+            self._headers = Headers(
+                (name.decode("latin-1"), value.decode("latin-1"))
+                for name, value in self.scope.get("headers", ())
+            )
         return self._headers
 
     @property
+    def cookies(self) -> Mapping[str, str]:
+        """Cookies from all Cookie headers, with quoted values decoded."""
+        if self._cookies is None:
+            self._cookies = {}
+            for header in self.headers.getlist("cookie"):
+                try:
+                    cookies = SimpleCookie(header)
+                except CookieError:
+                    continue
+                self._cookies.update({key: item.value for key, item in cookies.items()})
+        return self._cookies
+
+    @property
     def query(self) -> Mapping[str, list[str]]:
-        """查询参数，每个名字对应它出现过的全部值。"""
+        """Query parameters, including empty and repeated values."""
         if self._query is None:
-            raw = self.scope["query_string"].decode("latin-1")
+            raw = self.scope.get("query_string", b"").decode("latin-1")
             self._query = parse_qs(raw, keep_blank_values=True)
         return self._query
 
 
 class Request(Connection):
-    """One HTTP request.
+    """One HTTP request with a one-shot stream and optional body or form cache."""
 
-    一次 HTTP 请求。接口方法里写一个注解为 ``Request`` 的形参就能拿到它::
+    __slots__ = ("_body", "_drained", "_form", "_prefetch", "_receive", "_started", "max_body_size")
 
-        @get("/whoami")
-        async def whoami(self, request: Request) -> dict[str, str]:
-            return {"agent": request.headers.get("user-agent", "")}
-
-    路径参数、查询参数与请求体通常直接写成形参；请求头、Cookie 与原始字节从这里读。
-    """
-
-    __slots__ = ("_body", "_receive")
-
-    def __init__(self, scope: MutableMapping[str, Any], receive: _Receive) -> None:
+    def __init__(
+        self,
+        scope: MutableMapping[str, Any],
+        receive: _Receive,
+        *,
+        max_body_size: int | None = None,
+    ) -> None:
         super().__init__(scope)
+        if max_body_size is not None and max_body_size < 0:
+            raise ValueError("max_body_size must be non-negative")
+        self.max_body_size = max_body_size
         self._receive = receive
         self._body: bytes | None = None
+        self._started = False
+        self._form: FormData | None = None
+        self._prefetch: asyncio.Future[_Message] | None = None
+        self._drained = asyncio.Event()
 
     @property
     def method(self) -> str:
-        """HTTP 方法，大写。"""
+        """HTTP method, in uppercase."""
         return str(self.scope["method"])
 
+    async def stream(self) -> AsyncIterator[bytes]:
+        """Yield non-empty chunks once. A cached body can be replayed."""
+        if self._body is not None:
+            if self._body:
+                yield self._body
+            return
+        if self._started:
+            raise RuntimeError("Request stream already consumed")
+        self._started = True
+        seen = 0
+        while True:
+            pending, self._prefetch = self._prefetch, None
+            message = await pending if pending is not None else await self._receive()
+            if message["type"] == "http.disconnect":
+                raise ClientDisconnect
+            chunk = message.get("body", b"")
+            seen += len(chunk)
+            if self.max_body_size is not None and seen > self.max_body_size:
+                raise HTTPError(413)
+            last = not message.get("more_body", False)
+            if last:
+                self._drained.set()
+            if chunk:
+                yield chunk
+            if last:
+                return
+
     async def body(self) -> bytes:
-        """请求体的全部字节。读过一次之后是缓存。"""
+        """Read and cache all bytes. Never return a truncated body."""
         if self._body is None:
-            chunks: list[bytes] = []
-            while True:
-                message = await self._receive()
-                if message["type"] == "http.disconnect":
-                    break
-                chunks.append(message.get("body", b""))
-                if not message.get("more_body", False):
-                    break
-            self._body = b"".join(chunks)
+            self._body = b"".join([chunk async for chunk in self.stream()])
         return self._body
+
+    async def form(self, *, max_fields: int = 1000, max_files: int = 100) -> FormData:
+        """Read and cache URL-encoded or multipart form data.
+
+        表单默认限制 16 MiB，配置 max_body_size 后采用该限制。首次读取时设置字段与文件数量上限。
+        """
+        if self._form is None:
+
+            async def limited() -> AsyncIterator[bytes]:
+                seen = 0
+                async for chunk in self.stream():
+                    seen += len(chunk)
+                    if self.max_body_size is None and seen > _FORM_LIMIT:
+                        raise HTTPError(413)
+                    yield chunk
+
+            try:
+                self._form = await parse_form(
+                    limited(), self.headers.get("content-type", ""), max_fields, max_files
+                )
+            except FormError as exc:
+                raise HTTPError(exc.status, str(exc)) from exc
+        return self._form
+
+    async def aclose(self) -> None:
+        """Close all uploaded files when the exchange ends."""
+        if self._form is not None:
+            self._form._close()
+
+    async def _disconnect(self) -> None:
+        # 流式响应也可能从 request.stream() 读数据。最多预取一条消息给它，不能抢读上传流。
+        if not self._started:
+            self._prefetch = asyncio.ensure_future(self._receive())
+            message = await self._prefetch
+            if message["type"] == "http.disconnect":
+                return
+            if not message.get("more_body", False):
+                self._drained.set()
+        await self._drained.wait()
+        await self._receive()  # 最后一块之后，ASGI 下一条消息是 http.disconnect
+
+    async def respond(self, response: Response, send: _Send) -> None:
+        """Send a response, cancelling a running stream when the client leaves."""
+        if self.scope.get("method") == "HEAD":
+            await response.send(send, head=True)
+        elif isinstance(response.body, bytes):
+            await response.send(send)
+        else:
+            writer = asyncio.create_task(response.send(send))
+            watcher = asyncio.create_task(self._disconnect())
+            try:
+                await asyncio.wait((writer, watcher), return_when=asyncio.FIRST_COMPLETED)
+                if writer.done():
+                    await writer
+                else:
+                    await watcher
+                    raise ClientDisconnect
+            finally:
+                writer.cancel()
+                watcher.cancel()
+                await asyncio.gather(writer, watcher, return_exceptions=True)
+
+
+async def _close_stream(stream: object) -> None:
+    if close := getattr(stream, "aclose", None):
+        await close()
 
 
 class Response:
-    """One HTTP response.
-
-    一次 HTTP 响应。接口方法通常直接返回数据，由框架序列化成 JSON；需要自己决定状态码、
-    响应头或内容类型时返回它::
-
-        return Response("pong")
-        return Response.json({"id": 7}, status=201, headers={"location": "/readers/7"})
-        return Response(self.events(), media_type="text/event-stream")
-
-    :param body: ``bytes``、``str``，或一个逐块产出它们的异步迭代器（流式）。
-    :param status: HTTP 状态码。
-    :param headers: 响应头。
-    :param media_type: ``content-type``。省略时 ``str`` 是纯文本，其余是字节流。
-    """
+    """An HTTP response with bytes, text or an async iterator of chunks."""
 
     __slots__ = ("body", "headers", "status")
 
@@ -148,11 +315,11 @@ class Response:
         body: bytes | str | AsyncIterator[bytes | str] = b"",
         *,
         status: int = 200,
-        headers: Mapping[str, str] | None = None,
+        headers: _Fields | None = None,
         media_type: str | None = None,
     ) -> None:
         self.status = status
-        self.headers = {name.lower(): value for name, value in (headers or {}).items()}
+        self.headers = Headers(headers)
         if media_type is None:
             media_type = _TEXT if isinstance(body, str) else _BYTES
         self.headers.setdefault("content-type", media_type)
@@ -161,27 +328,167 @@ class Response:
         )
 
     @classmethod
-    def json(
-        cls, data: Any, *, status: int = 200, headers: Mapping[str, str] | None = None
-    ) -> Response:
-        """A JSON response. pydantic 模型、dataclass、日期等都能序列化。"""
+    def json(cls, data: Any, *, status: int = 200, headers: _Fields | None = None) -> Response:
+        """A JSON response, including support for pydantic models and dataclasses."""
         return cls(to_json(data), status=status, headers=headers, media_type=_JSON)
 
-    async def send(self, send: _Send) -> None:
-        """Write the response to an ASGI ``send``.
+    def set_cookie(
+        self,
+        key: str,
+        value: str = "",
+        *,
+        max_age: int | None = None,
+        expires: datetime | str | int | None = None,
+        path: str = "/",
+        domain: str | None = None,
+        secure: bool = False,
+        httponly: bool = False,
+        samesite: _SameSite = "lax",
+    ) -> None:
+        """Append a Set-Cookie header, preserving other cookies."""
+        if samesite not in (None, "lax", "strict", "none"):
+            raise ValueError("samesite must be lax, strict, none or None")
+        cookie = SimpleCookie()
+        cookie[key] = value
+        item = cookie[key]
+        if max_age is not None:
+            item["max-age"] = max_age
+        if expires is not None:
+            item["expires"] = (
+                format_datetime(expires, usegmt=True) if isinstance(expires, datetime) else expires
+            )
+        if domain is not None:
+            item["domain"] = domain
+        item["path"] = path
+        item["secure"] = secure
+        item["httponly"] = httponly
+        if samesite is not None:
+            item["samesite"] = samesite
+        self.headers.add("set-cookie", item.OutputString())
 
-        把响应写给 ASGI 的 ``send``。
-        """
+    def delete_cookie(self, key: str, *, path: str = "/", domain: str | None = None) -> None:
+        """Expire a cookie for its original path and domain."""
+        self.set_cookie(key, max_age=0, expires=0, path=path, domain=domain)
+
+    async def send(self, send: _Send, *, head: bool = False) -> None:
+        """Send the response and close the body even on failure or cancellation."""
+
+        async def emit(message: _Message) -> None:
+            try:
+                await send(message)
+            except OSError as exc:
+                raise ClientDisconnect from exc
+
         body = self.body
-        headers = self.headers
-        if isinstance(body, bytes):
-            headers = {**headers, "content-length": str(len(body))}
-        raw = [(name.encode("latin-1"), value.encode("latin-1")) for name, value in headers.items()]
-        await send({"type": "http.response.start", "status": self.status, "headers": raw})
-        if isinstance(body, bytes):
-            await send({"type": "http.response.body", "body": body})
-            return
-        async for chunk in body:
-            data = chunk.encode() if isinstance(chunk, str) else chunk
-            await send({"type": "http.response.body", "body": data, "more_body": True})
-        await send({"type": "http.response.body", "body": b""})
+        try:
+            empty = self.status in (204, 304) or 100 <= self.status < 200
+            headers = self.headers
+            if isinstance(body, bytes) and not empty:
+                headers = headers.copy()
+                headers["content-length"] = str(len(body))
+            await emit(
+                {"type": "http.response.start", "status": self.status, "headers": headers._raw()}
+            )
+            if head or empty:
+                await emit({"type": "http.response.body", "body": b""})
+            elif isinstance(body, bytes):
+                await emit({"type": "http.response.body", "body": body})
+            else:
+                async for chunk in body:
+                    data = chunk.encode() if isinstance(chunk, str) else chunk
+                    await emit({"type": "http.response.body", "body": data, "more_body": True})
+                await emit({"type": "http.response.body", "body": b""})
+        finally:
+            if not isinstance(body, bytes):
+                await _close_stream(body)
+
+
+class FileResponse(Response):
+    """Stream a local file as an attachment. The application chooses the trusted path."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        filename: str | None = None,
+        media_type: str | None = None,
+        headers: _Fields | None = None,
+        chunk_size: int = 64 * 1024,
+    ) -> None:
+        source = Path(path)
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be positive")
+        if not source.is_file():
+            raise HTTPError(404)
+        name = filename or source.name
+        guessed = mimetypes.guess_type(name)[0]
+        super().__init__(
+            self._chunks(source, chunk_size),
+            headers=headers,
+            media_type=media_type or guessed or _BYTES,
+        )
+        self.headers["content-length"] = str(source.stat().st_size)
+        self.headers.setdefault(
+            "content-disposition", f"attachment; filename*=UTF-8''{quote(name, safe='')}"
+        )
+
+    @staticmethod
+    async def _chunks(path: Path, size: int) -> AsyncIterator[bytes]:
+        with path.open("rb") as file:
+            while chunk := await run_sync(file.read, size):
+                yield chunk
+
+
+@dataclass(frozen=True, slots=True)
+class ServerSentEvent:
+    """An SSE record. Multiline data is sent as a sequence of data fields."""
+
+    data: str
+    event: str | None = None
+    id: str | None = None
+    retry: int | None = None
+
+    def encode(self) -> bytes:
+        """Encode a complete UTF-8 event including its blank terminator."""
+        lines = []
+        for name, value in (("event", self.event), ("id", self.id)):
+            if value is not None:
+                if any(c in value for c in "\r\n\x00"):
+                    raise ValueError(f"Invalid SSE {name}")
+                lines.append(f"{name}: {value}")
+        if self.retry is not None:
+            if type(self.retry) is not int or self.retry < 0:
+                raise ValueError("retry must be a non-negative integer")
+            lines.append(f"retry: {self.retry}")
+        text = self.data.replace("\r\n", "\n").replace("\r", "\n")
+        lines.extend(f"data: {part}" for part in text.split("\n"))
+        return ("\n".join(lines) + "\n\n").encode()
+
+
+class EventStream(Response):
+    """An SSE response from an async iterable of text or structured events."""
+
+    def __init__(
+        self, events: AsyncIterable[str | ServerSentEvent], *, headers: _Fields | None = None
+    ) -> None:
+        super().__init__(
+            _EventIterator(events), headers=headers, media_type="text/event-stream; charset=utf-8"
+        )
+        self.headers.setdefault("cache-control", "no-cache")
+
+
+class _EventIterator:
+    """Close the source even if sending headers fails before the first event."""
+
+    def __init__(self, events: AsyncIterable[str | ServerSentEvent]) -> None:
+        self._events = aiter(events)
+
+    def __aiter__(self) -> _EventIterator:
+        return self
+
+    async def __anext__(self) -> bytes:
+        event = await anext(self._events)
+        return (ServerSentEvent(event) if isinstance(event, str) else event).encode()
+
+    async def aclose(self) -> None:
+        await _close_stream(self._events)

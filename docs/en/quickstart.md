@@ -6,7 +6,17 @@
 pip install canary-framework
 ```
 
-Requires Python 3.12 or newer.
+Requires Python 3.12 or newer. A plain install is equivalent to `canary-framework[core]`.
+It uses only the standard library and includes the [test helpers](extensions/test.md) `running()` and `unit()`.
+
+Install extras as needed, for example with `pip install "canary-framework[web]"`.
+
+- `config` provides [configuration](extensions/config.md).
+- `app` provides the [ASGI application](extensions/app.md), including uploads and OpenAPI.
+  `server` provides the [ASGI server](extensions/server.md).
+- `web` combines `app` and `server`. For all runtime features use `all`, which combines `web` and `config`.
+- `docs` installs the documentation tools. `test` installs the test tools.
+  `dev` includes `all`, `test` and contributor tools. Install `canary-framework[dev,docs]` to work on both code and documentation.
 
 ## Your first unit
 

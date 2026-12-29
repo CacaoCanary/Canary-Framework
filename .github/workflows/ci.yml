@@ -85,7 +85,7 @@ jobs:
         run: |
           uv run python -c "
           import importlib.util as u
-          present = [m for m in ('fastapi', 'uvicorn', 'pydantic', 'pydantic_settings') if u.find_spec(m)]
+          present = [m for m in ('fastapi', 'uvicorn', 'wsproto', 'pydantic', 'pydantic_settings', 'python_multipart') if u.find_spec(m)]
           assert not present, present
           "
           uv run pytest tests/core tests/test tests/test_layering.py

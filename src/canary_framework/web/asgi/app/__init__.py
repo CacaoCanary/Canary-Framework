@@ -1,6 +1,6 @@
 """Application units: a small web framework whose routers and application are units.
 
-应用单元。需要 pydantic：``pip install canary-framework[app]``::
+应用单元。安装 ``canary-framework[app]`` 即可使用参数校验、文件上传和 OpenAPI::
 
     from canary_framework import dep
     from canary_framework.web.asgi.app import App, Router, get, post
@@ -22,8 +22,8 @@
 - :class:`App` 是应用单元，它自己就是一个 ASGI 应用：交给本包的服务器单元，或任何别的 ASGI
   服务器（``uvicorn main:app``）。
 - :class:`Router` 是带路由的单元，``dep()`` 一个路由单元即把它挂到自己之下。
-- ``get`` / ``post`` / ``put`` / ``patch`` / ``delete`` 标记方法为接口。形参按名字与注解绑定：
-  路径参数、``body``、:class:`Request`，其余是查询参数；校验用 pydantic。
+- ``get`` / ``post`` / ``put`` / ``patch`` / ``delete`` / ``head`` / ``options`` 标记方法为接口。
+  形参按名字与注解绑定，也可用 ``Annotated`` 显式指定来源，校验用 pydantic。
 - :class:`Response` 与 :class:`HTTPError` 用来自己决定应答；``error`` 标记应用单元上处理某类
   异常的方法。
 - ``websocket`` 标记 WebSocket 接口，连接是一个 :class:`WebSocket`；对端离开时收发抛出
@@ -31,34 +31,86 @@
 
 - ``App.endpoints`` 是拍平之后的全部接口，每个是一个 :class:`Endpoint`，形参是 :class:`Param`。
 
-没有依赖注入系统（依赖走 ``dep()``）；不生成 OpenAPI，但 ``App.endpoints`` 给出了生成它所需的
-一切。
-
-依赖方向严格单向：``app -> router -> binding -> routes / websocket -> http``。
+应用级依赖用 dep()，请求和连接级依赖用 Inject。OpenAPI 是显式启用的 App 子类，
+管理端点由 Monitor.management() 单独挂载。
 """
 
 from canary_framework.web.asgi.app.app import App
 from canary_framework.web.asgi.app.binding import Endpoint, Param
-from canary_framework.web.asgi.app.http import HTTPError, Request, Response
+from canary_framework.web.asgi.app.forms import FormData, UploadFile
+from canary_framework.web.asgi.app.http import (
+    ClientDisconnect,
+    Connection,
+    EventStream,
+    FileResponse,
+    Headers,
+    HTTPError,
+    Request,
+    Response,
+    ServerSentEvent,
+)
+from canary_framework.web.asgi.app.injection import Inject
+from canary_framework.web.asgi.app.middleware import CallNext, Guard, Middleware, SocketNext, use
+from canary_framework.web.asgi.app.observability import Monitor, RequestEvent, request_id
+from canary_framework.web.asgi.app.openapi import OpenAPI, operation
+from canary_framework.web.asgi.app.params import Body, Cookie, File, Form, Header, Path, Query
 from canary_framework.web.asgi.app.router import Router
-from canary_framework.web.asgi.app.routes import delete, error, get, patch, post, put, websocket
+from canary_framework.web.asgi.app.routes import (
+    delete,
+    error,
+    get,
+    head,
+    options,
+    patch,
+    post,
+    put,
+    websocket,
+)
 from canary_framework.web.asgi.app.websocket import WebSocket, WebSocketClosedError
 
 __all__ = [
     "App",
+    "Body",
+    "CallNext",
+    "ClientDisconnect",
+    "Connection",
+    "Cookie",
     "Endpoint",
+    "EventStream",
+    "File",
+    "FileResponse",
+    "Form",
+    "FormData",
+    "Guard",
     "HTTPError",
+    "Header",
+    "Headers",
+    "Inject",
+    "Middleware",
+    "Monitor",
+    "OpenAPI",
     "Param",
+    "Path",
+    "Query",
     "Request",
+    "RequestEvent",
     "Response",
     "Router",
+    "ServerSentEvent",
+    "SocketNext",
+    "UploadFile",
     "WebSocket",
     "WebSocketClosedError",
     "delete",
     "error",
     "get",
+    "head",
+    "operation",
+    "options",
     "patch",
     "post",
     "put",
+    "request_id",
+    "use",
     "websocket",
 ]

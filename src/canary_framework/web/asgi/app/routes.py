@@ -28,6 +28,7 @@ class Route:
     method: str
     path: str
     status: int = 200
+    validate_response: bool = False
 
 
 class Verb:
@@ -58,9 +59,11 @@ class Verb:
     def __call__[F: Callable[..., object]](self, path: F, /) -> F: ...
     @overload
     def __call__[F: Callable[..., object]](
-        self, path: str = "", /, *, status: int = 200
+        self, path: str = "", /, *, status: int = 200, validate_response: bool = False
     ) -> Callable[[F], F]: ...
-    def __call__(self, path: Any = "", /, *, status: int = 200) -> Any:
+    def __call__(
+        self, path: Any = "", /, *, status: int = 200, validate_response: bool = False
+    ) -> Any:
         """Mark a method as an endpoint of this verb, and return it unchanged.
 
         给方法打上本方法的标记，原样返回。
@@ -68,6 +71,7 @@ class Verb:
         :param path: 相对所在单元前缀的路径，``""`` 或以 ``/`` 开头。``{name}`` 占一整段，
             是路径参数。
         :param status: 成功时的状态码。
+        :param validate_response: 发送前用返回注解校验响应内容。
         :raises DeclarationError: 路径不为空又不以 ``/`` 开头。
         """
         if callable(path):
@@ -76,7 +80,7 @@ class Verb:
             raise DeclarationError(
                 f"@{self.method.lower()}({path!r}): a path is empty or starts with '/'"
             )
-        route = Route(self.method, path, status)
+        route = Route(self.method, path, status, validate_response)
         return lambda fn: _mark(fn, ROUTES, route)
 
     def __repr__(self) -> str:
@@ -84,6 +88,8 @@ class Verb:
 
 
 get = Verb("GET")
+head = Verb("HEAD")
+options = Verb("OPTIONS")
 post = Verb("POST")
 put = Verb("PUT")
 patch = Verb("PATCH")
@@ -107,7 +113,7 @@ def websocket(path: Any = "", /) -> Any:
             async for message in socket:
                 await socket.send(message)
 
-    路径的写法与 HTTP 接口相同；形参也一样绑定（路径参数、查询参数），注解为 ``WebSocket``
+    路径的写法与 HTTP 接口相同；形参也一样绑定（路径参数、查询参数、请求头和 Cookie），注解为 ``WebSocket``
     的形参是连接本身。方法必须是 ``async def``，没有请求体，返回值被忽略。
 
     :param path: 相对所在单元前缀的路径，``""`` 或以 ``/`` 开头。

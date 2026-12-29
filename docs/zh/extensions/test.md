@@ -1,7 +1,7 @@
 # 测试
 
 `canary_framework.test` 是两个测试辅助。它只依赖核心，不需要额外安装，也不绑定某个测试
-框架。
+框架。安装 `canary-framework[test]` 可额外获得 pytest、pytest-asyncio、pytest-cov 和 Hypothesis。
 
 ```python
 from canary_framework.test import running, unit

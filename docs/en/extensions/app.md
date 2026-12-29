@@ -2,16 +2,16 @@
 
 `canary_framework.web.asgi.app` is a small web framework: routers are units, the application
 is a unit, and the application unit **is itself an ASGI application**. It stands on the
-application side of the ASGI protocol and depends only on pydantic.
+application side of the ASGI protocol and uses Pydantic and python-multipart.
 
 ```bash
 pip install "canary-framework[app]"        # the application only
 pip install "canary-framework[web]"        # the application + this framework's server unit
 ```
 
-It has no dependency-injection system — dependencies are `dep()`. It generates no OpenAPI,
-but it exposes [the endpoint table](#endpoints), from which writing one takes a few
-dozen lines.
+Use `dep()` for application units and [`Inject`](injection.md) for resources owned by one request
+or WebSocket connection. The `[app]` extra includes [file uploads](http.md),
+[middleware and guards](middleware.md), [OpenAPI](openapi.md) and [observability](observability.md).
 
 ## Who serves it
 
@@ -95,7 +95,7 @@ asyncio.run(main())
 
 ## Routing
 
-A `Router` is a unit with a prefix, and `get` / `post` / `put` / `patch` / `delete` mark its
+A `Router` is a unit with a prefix, and `get` / `post` / `put` / `patch` / `delete` / `head` / `options` mark its
 methods as endpoints. **Aggregation is dependency**: `dep()` a router and it is mounted under
 you, prefixes adding up level by level.
 
@@ -123,24 +123,35 @@ At `@init` the application flattens every endpoint into one table:
 
 ## How parameters are bound
 
-A parameter is classified in this order:
+By default the binder recognizes `Request` and `WebSocket`, path parameter names, the
+parameter named `body`, then query values. Endpoints and dependency providers can select a
+source explicitly with `Annotated`. Pydantic constraints still apply.
 
-| Parameter | Comes from |
-|---|---|
-| annotated `Request` | the request object |
-| named in the path template | the path |
-| named `body` | the JSON request body; raw bytes when annotated `bytes` |
-| anything else | the query string |
+```python
+from typing import Annotated
+from pydantic import Field
+from canary_framework.web.asgi.app import Body, Cookie, Header, Path, Query
 
-- The body is recognised **by name**: only the parameter called `body` is the request body,
-  so an endpoint has at most one.
-- A query parameter with a default is optional; annotated `list[...]` or the like, it takes
-  every value given under that name (`?tag=1&tag=2`).
-- A parameter without an annotation is a `str`; a `body` without one is any JSON.
-- Validation and conversion are pydantic's, so any type it validates can be used. The body
-  goes through its JSON mode, which validates the raw bytes — so a `strict=True` model still
-  accepts the strings JSON has for dates, UUIDs and the like.
-- Headers and cookies get no annotation magic: take a `request: Request` and read them.
+class Readers(Router):
+    @post("/{reader_id}", validate_response=True)
+    async def rename(
+        self,
+        number: Annotated[int, Path("reader_id")],
+        data: Annotated[NewReader, Body()],
+        x_team: Annotated[str, Header()],
+        page: Annotated[int, Query("p"), Field(gt=0)] = 1,
+        lang: Annotated[str, Cookie()] = "en",
+    ) -> dict[str, str]:
+        return {"name": data.name, "team": x_team, "lang": lang}
+```
+
+- `Path`, `Query`, `Header`, `Cookie`, `Form` and `File` take an optional external name. The default
+  is the parameter name. `Header()` also converts underscores to hyphens. Path values are required.
+- Use `list[T]` for repeated query values, headers and form fields. Use `UploadFile` or
+  `list[UploadFile]` with `File()`. The request closes uploaded files. See [HTTP](http.md).
+- `Body()` reads the entire JSON body or raw data for `bytes`. An unannotated `body` accepts
+  any JSON. An endpoint and all its providers can declare one body or any number of form fields.
+- WebSocket handshakes accept path, query, header and cookie inputs.
 
 A failed validation is answered with 422, reporting every failed parameter at once:
 
@@ -168,7 +179,8 @@ touches state on a unit.
 | `None` | empty, 204 (or the `status` written on the mark) |
 | anything else | serialised to JSON by the return annotation |
 
-The return annotation is used to serialise only; the returned value is not validated again.
+By default the return annotation controls serialization. Set `validate_response=True` to
+validate first. Invalid results produce a 500 by default. Explicit `Response` values pass through.
 
 A `Response` is for deciding the status, the headers and the content type yourself:
 
@@ -213,8 +225,7 @@ An exception with no handler is answered with 500 and logged to the
 ## Middleware
 
 An `App`'s `self.app` is an ASGI application. A subclass's `@init` runs after it is built, so
-wrapping it is enough, and any ASGI middleware works. This package ships none of its own —
-for CORS and the like use an existing ASGI middleware, such as Starlette's `CORSMiddleware`:
+wrapping it is enough, and any ASGI middleware works. See [middleware and guards](middleware.md) for unit-based interception. For CORS you can use Starlette's `CORSMiddleware`.
 
 ```python
 class LibraryApi(App):
@@ -243,9 +254,9 @@ class RoomApi(Router, prefix="/rooms"):
             await socket.send(f"{name}@{room}: {message}")
 ```
 
-- Paths and parameters work as for HTTP endpoints: path and query parameters are bound and
-  validated; a parameter annotated `WebSocket` is the connection itself. There is no request
-  body and no `Request` parameter — read headers from `socket.headers`.
+- Handshakes bind and validate path, query, header and cookie inputs. A parameter annotated
+  `WebSocket` is the connection itself. Use `Header` or `socket.headers` to read request headers.
+  Body, form, file and `Request` parameters are unavailable.
 - It must be `async def`; its return value is ignored.
 - One path may have both an HTTP endpoint and a WebSocket endpoint; each answers its own kind.
 
@@ -307,89 +318,14 @@ Each `Endpoint` describes one:
 | `method`, `path` | the HTTP method (`"WEBSOCKET"` for a WebSocket endpoint) and the full path template, prefixes included |
 | `status` | the status of a successful answer; a method returning `None` is answered with 204 when this is 200 |
 | `call`, `name` | the bound method itself — its docstring is there — and its qualified name, such as `ReaderApi.show` |
-| `params` | the parameters; each `Param` has `name`, `source` (`"path"` / `"query"` / `"body"` / `"request"` / `"websocket"`), `annotation`, `default` and `required` |
+| `params` | Each `Param` has a `name`, external `alias`, `source`, `annotation`, `default` and `required`. Injected parameters expose provider parameters as `inputs`. |
 | `returns` | the return annotation; `Any` when there is none, `type(None)` for `-> None` |
 
 The application's own endpoints come first, then those of the routers it depends on, in
 declaration order. The HEAD that a GET answers is not listed separately.
 
-This package generates no OpenAPI, but the table holds everything needed to write it, and
-pydantic translates the types into JSON Schema. This function produces an OpenAPI 3.1
-document:
-
-```python
-import inspect
-from typing import Any
-
-from pydantic import TypeAdapter
-
-from canary_framework.web.asgi.app import Endpoint, Response
-
-
-def openapi(endpoints: tuple[Endpoint, ...], title: str, version: str = "0.1.0") -> dict[str, Any]:
-    schemas: dict[str, Any] = {}
-
-    def schema(annotation: Any, mode: Any = "validation") -> dict[str, Any]:
-        found = TypeAdapter(annotation).json_schema(
-            ref_template="#/components/schemas/{model}", mode=mode
-        )
-        schemas.update(found.pop("$defs", {}))
-        return found
-
-    paths: dict[str, Any] = {}
-    for endpoint in endpoints:
-        if endpoint.method == "WEBSOCKET":
-            continue  # OpenAPI does not describe WebSocket
-        operation: dict[str, Any] = {"operationId": endpoint.name}
-        if endpoint.call.__doc__:
-            operation["summary"] = inspect.cleandoc(endpoint.call.__doc__).splitlines()[0]
-        operation["parameters"] = [
-            {"name": p.name, "in": p.source, "required": p.required, "schema": schema(p.annotation)}
-            for p in endpoint.params
-            if p.source in ("path", "query")
-        ]
-        for p in endpoint.params:
-            if p.source == "body" and p.annotation is not bytes:
-                content = {"application/json": {"schema": schema(p.annotation)}}
-                operation["requestBody"] = {"required": p.required, "content": content}
-        if endpoint.returns is type(None):
-            status = 204 if endpoint.status == 200 else endpoint.status
-            operation["responses"] = {str(status): {"description": "No Content"}}
-        elif endpoint.returns in (Any, Response):
-            operation["responses"] = {str(endpoint.status): {"description": "OK"}}
-        else:
-            content = {"application/json": {"schema": schema(endpoint.returns, "serialization")}}
-            operation["responses"] = {
-                str(endpoint.status): {"description": "OK", "content": content}
-            }
-        paths.setdefault(endpoint.path, {})[endpoint.method.lower()] = operation
-    return {
-        "openapi": "3.1.0",
-        "info": {"title": title, "version": version},
-        "paths": paths,
-        "components": {"schemas": schemas},
-    }
-```
-
-An application's own methods can be endpoints too, so publishing the document takes a few
-lines. A subclass's `@init` runs after the table is built:
-
-```python
-class LibraryApi(App):
-    api = dep(Api)
-
-    @init
-    def describe(self) -> None:
-        self.document = openapi(self.endpoints, "Library")
-
-    @get("/openapi.json")
-    async def spec(self) -> dict[str, Any]:
-        return self.document
-```
-
-For a Swagger UI page, point any static documentation page at `/openapi.json`. Two models
-with the same name from different modules overwrite each other in `components.schemas`;
-rename one when that happens.
+[`OpenAPI`](openapi.md) reads this table. To generate just the document, call
+`canary_framework.web.asgi.app.openapi.openapi(app.endpoints, "Library")`.
 
 ## What fails at startup
 
@@ -399,16 +335,13 @@ request arrives:
 - two endpoints for the same method and path;
 - a path parameter with no parameter to receive it;
 - a parameter that looks like a request body (a pydantic model, a dataclass, a `dict`) and
-  is not called `body`;
+  has neither the name `body` nor an explicit source;
 - `*args` / `**kwargs`, or an annotation that cannot be resolved or validated;
 - a prefix that does not start with `/`, or ends with one;
 - a WebSocket endpoint that is not `async def`, or has a `body` or `Request` parameter; an HTTP
   endpoint with a `WebSocket` parameter.
 
-## What it does not do
-
-Generating OpenAPI and serving documentation pages ([the endpoint table](#endpoints)
-is enough to write your own), forms and file uploads, static files, background tasks.
+The host application manages static directories and background scheduling.
 
 ## Testing
 

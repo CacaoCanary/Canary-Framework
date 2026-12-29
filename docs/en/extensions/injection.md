@@ -1,0 +1,110 @@
+# Request dependency injection
+
+Use `dep()` for shared application units. Give each request its own data by marking endpoint
+parameters with `Annotated[T, Inject(provider)]`. For WebSocket endpoints, one connection
+shares the results of its providers across all messages.
+
+## Providers and their inputs
+
+```python
+from typing import Annotated
+
+from canary_framework import Canary, dep
+from canary_framework.web.asgi.app import App, Inject, Request, get
+
+
+class Language(Canary):
+    def __call__(self, request: Request) -> str:
+        return request.headers.get("accept-language", "zh")
+
+
+async def greeting(language: Annotated[str, Inject(Language)]) -> str:
+    return "你好" if language.startswith("zh") else "Hello"
+
+
+class Site(App):
+    language = dep(Language)
+
+    @get("/welcome/{name}")
+    async def welcome(
+        self,
+        name: str,
+        text: Annotated[str, Inject(greeting)],
+        language: Annotated[str, Inject(Language)],
+    ) -> dict[str, str]:
+        return {"message": f"{text}, {name}", "language": language}
+```
+
+The application owns the `Language` unit. Each request calls `Language.__call__` once and
+shares the result between the endpoint and `greeting`. Declare a callable unit type with
+`dep(Language)` directly on the `App` or `Router` that owns the endpoint. An instance supplied
+through `provide` before startup works here too. A provider can also be a function, coroutine
+function or callable object. Keep request data off shared unit attributes.
+
+At `@init`, the application resolves the provider graph. Providers follow the same parameter
+binding rules as endpoints. A provider may consume a path parameter on behalf of the endpoint.
+For each request, the application validates the inputs of the whole graph before calling any
+provider, then calls providers in dependency order. Providers are responsible for returning
+the declared types. In the endpoint table an injected parameter has `source="inject"` and
+`param.inputs` lists its provider's parameters.
+
+Cycles, duplicate markers, defaults on injected parameters and conflicting scopes for one
+provider raise `DeclarationError`. Define providers and units at module scope so Python can
+resolve postponed annotations.
+
+## When resources are released
+
+Providers may return sync or async context managers, or yield a value exactly once. Each scope
+releases resources in reverse acquisition order. A provider returning a `Canary` instance
+directly leaves its lifetime under the control of the application graph.
+
+| Declaration | Exit | Use for |
+|---|---|---|
+| `Inject(factory, scope="call")` | Before sending the HTTP response or when the WebSocket endpoint returns | Transactions that must commit before reporting success |
+| `Inject(factory)` or `scope="request"` | After sending the complete HTTP response or when connection handling ends | Cursors backing streaming responses, subscriptions |
+
+A `call` provider can depend on a `request` provider. The reverse dependency would release
+a borrowed resource too early and fails at application initialization.
+
+```python
+from collections.abc import AsyncIterator
+
+from canary_framework.web.asgi.app import Response
+
+
+async def rows() -> AsyncIterator[AsyncIterator[str]]:
+    async with database.stream_rows() as cursor:
+        yield cursor
+
+
+class Export(App):
+    @get("/export")
+    async def export(self, stream: Annotated[AsyncIterator[str], Inject(rows)]) -> Response:
+        return Response(stream, media_type="text/csv")
+```
+
+Here your application supplies `database.stream_rows()`, an async context manager. The
+streaming response keeps reading from the cursor after the endpoint returns. You can also
+acquire resources explicitly in an async handler.
+
+```python
+cursor = await request.enter(database.stream_rows())
+transaction = await request.enter(database.begin(), scope="call")
+```
+
+`socket.enter(...)` works the same way. Each explicit call to `enter` acquires a resource.
+Use declarative injection to share one result by provider identity.
+
+## Failure and cancellation
+
+When an endpoint or a provider raises an exception, cleanup receives the exception before
+`@error` builds an error response. A failed commit can be handled the same way. On disconnect, resources receive
+`ClientDisconnect` and the application finishes the request after cleanup. Other failures
+after transmission starts propagate after cleanup. A second failure during cleanup adds a note to the original exception. Returning
+a response with an error status still counts as a normal return. Raise an exception when a
+transaction needs to roll back.
+
+Ordinary synchronous functions run in the thread pool. Cancellation waits for the synchronous
+call to finish before releasing its borrowed resources, so give blocking operations appropriate
+timeouts. Generator entry and exit and synchronous context manager entry and exit happen on
+the request task. Use async context managers for blocking I/O.
