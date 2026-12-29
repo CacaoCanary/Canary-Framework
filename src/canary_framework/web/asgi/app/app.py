@@ -163,11 +163,21 @@ class _Web:
         if kind != "http":
             return
         request = Request(scope, receive)
+        sending = False
         try:
-            response = await self._answer(request)
+            async with request._lifetime("request"):
+                async with request._lifetime("call"):
+                    response = await self._answer(request)
+                sending = True
+                await response.send(send)
         except Exception as exc:
-            response = await self._recover(request, exc)
-        await response.send(send)
+            # 事务先看到原异常，再由 @error 转为响应。发出响应后不能再补发错误响应。
+            if sending:
+                raise
+            async with request._lifetime("request"):
+                async with request._lifetime("call"):
+                    response = await self._recover(request, exc)
+                await response.send(send)
 
     async def _answer(self, request: Request) -> Response:
         found = self._table.find(request.scope["path"])
@@ -194,14 +204,10 @@ class _Web:
         """
         socket = WebSocket(scope, receive, send)
         try:
-            found = self._sockets.find(scope["path"])
-            if found is None:
-                raise HTTPError(404)
-            methods, values = found
-            endpoint, names = methods[WEBSOCKET]
-            if names:
-                socket.path_params = dict(zip(names, values, strict=True))
-            await endpoint.serve(socket)
+            async with socket._lifetime("request"):
+                async with socket._lifetime("call"):
+                    await self._serve_socket(socket)
+                await socket.close()
         except WebSocketClosedError:
             return
         except Exception as exc:
@@ -212,7 +218,16 @@ class _Web:
             else:
                 await socket.close(1008 if isinstance(exc, HTTPError) else 1011)
             return
-        await socket.close()
+
+    async def _serve_socket(self, socket: WebSocket) -> None:
+        found = self._sockets.find(socket.path)
+        if found is None:
+            raise HTTPError(404)
+        methods, values = found
+        endpoint, names = methods[WEBSOCKET]
+        if names:
+            socket.path_params = dict(zip(names, values, strict=True))
+        await endpoint.serve(socket)
 
     async def _recover(self, request: Request, exc: Exception) -> Response:
         """交给类型最贴近的处理器；没有处理器时，``HTTPError`` 按自身应答，其余应答 500。"""

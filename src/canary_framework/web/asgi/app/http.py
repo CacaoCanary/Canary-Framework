@@ -12,6 +12,8 @@ from urllib.parse import parse_qs
 
 from pydantic_core import to_json
 
+from canary_framework.web.asgi.app.injection import Resources
+
 type _Message = MutableMapping[str, Any]
 type _Receive = Callable[[], Awaitable[_Message]]
 type _Send = Callable[[_Message], Awaitable[None]]
@@ -45,7 +47,7 @@ class HTTPError(Exception):
         super().__init__(f"{status}: {self.detail}")
 
 
-class Connection:
+class Connection(Resources):
     """What a request and a WebSocket connection share: the scope, headers, query and path.
 
     HTTP 请求与 WebSocket 连接共有的部分：scope、请求头、查询参数、路径参数。
@@ -54,6 +56,7 @@ class Connection:
     __slots__ = ("_headers", "_query", "path_params", "scope")
 
     def __init__(self, scope: MutableMapping[str, Any]) -> None:
+        super().__init__()
         #: ASGI 的 scope，原样。
         self.scope = scope
         #: 路径参数，校验之前的字符串。
