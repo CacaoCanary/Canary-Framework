@@ -11,6 +11,56 @@ pip install "canary-framework[server]"
 !!! note "暂行 API"
     扩展包在稳定之前可能在次版本中调整，见[版本与兼容性](../versioning.md#extensions)。
 
+## 端口什么时候可用？ {#port}
+
+先用 `pip install "canary-framework[web]" httpx` 安装应用、服务器和测试客户端。
+这里仅监听本机回环地址，`port = 0` 让操作系统选择空闲端口。程序发出一次真实的 HTTP 请求后自动退出。
+
+<!-- verify -->
+```python title="local_server.py"
+import asyncio
+
+import httpx
+
+from canary_framework import dep
+from canary_framework.web.asgi.app import App, get
+from canary_framework.web.asgi.server import Server
+
+
+class Health(App):
+    @get("/ping")
+    async def ping(self) -> dict[str, bool]:
+        return {"ok": True}
+
+
+class Local(Server):
+    api = dep(Health)
+    host = "127.0.0.1"
+    port = 0
+
+
+async def main():
+    server = Local()
+    async with server:
+        print("bound:", server.port > 0)
+        async with httpx.AsyncClient(trust_env=False) as client:
+            response = await client.get(f"http://127.0.0.1:{server.port}/ping")
+            print(response.status_code, response.json())
+    print("after stop:", server.port)
+
+
+asyncio.run(main())
+```
+
+```text title="python local_server.py"
+bound: True
+200 {'ok': True}
+after stop: 0
+```
+
+进入上下文时已经可以向实际端口发送请求。退出后 `port` 恢复为声明值，重启时需要重新读取。
+如果只关心参数绑定，用 [ASGITransport](app.md#trace) 就够了。要验证端口、监听或停机行为，再像这里一样走套接字。
+
 ## 依赖即服务
 
 ```python

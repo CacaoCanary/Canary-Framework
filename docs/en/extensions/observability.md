@@ -4,6 +4,59 @@
 to share metrics and the dependency graph. It ships with `canary-framework[app]`. The example
 also uses [Server](server.md), available with `canary-framework[web]`.
 
+## What does a request leave behind? {#request-event}
+
+Start with the completion event. Send two requests with different book IDs and distinct request IDs. Run `pip install "canary-framework[app]" httpx` for this example.
+
+<!-- verify -->
+```python title="watch_request.py"
+import asyncio
+
+import httpx
+
+from canary_framework import dep, init
+from canary_framework.web.asgi.app import App, Monitor, get
+
+
+class Books(App):
+    monitor = dep(Monitor)
+
+    @init
+    def instrument(self):
+        self.app = self.monitor.wrap(self.app)
+
+    @get("/books/{book_id}")
+    async def book(self, book_id: int) -> int:
+        return book_id
+
+
+async def main():
+    async with Books() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            events = []
+            app.monitor.observe(events.append)
+            for number in (7, 8):
+                headers = {"X-Request-ID": f"book-{number}"}
+                await client.get(f"/books/{number}", headers=headers)
+            for event in events:
+                print(event.request_id, event.method, event.route, event.status, event.outcome)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python watch_request.py"
+book-7 GET /books/{book_id} 200 ok
+book-8 GET /books/{book_id} 200 ok
+```
+
+Use `request_id` to find one request in logs and `route` to aggregate the endpoint's traffic.
+Labeling metrics with book IDs would create a new time series for each new book. Both events
+share `/books/{book_id}`, keeping the number of route labels constant as the library grows.
+The list is useful for this short example. Forward events to a bounded queue or log sink in a long-running service.
+
 ## Separate application and management ports
 
 `wrap` observes requests. To expose probes and metrics, explicitly serve `management()` on

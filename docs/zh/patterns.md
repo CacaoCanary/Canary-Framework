@@ -82,9 +82,12 @@ class Database(Canary):
 
 一张图里每个**类型**一个实例，而子类是另一个类型。需要固定的几个同类实例时，各写一个子类：
 
+这里用 `open_pool` 代表项目中异步数据库驱动的建池函数。
+
 ```python
 class Database(Canary):
     dsn = "postgresql://primary/app"
+    pool = None
 
     @start
     async def connect(self) -> None:
@@ -92,7 +95,9 @@ class Database(Canary):
 
     @stop
     async def close(self) -> None:
-        await self.pool.close()
+        if self.pool is not None:
+            await self.pool.close()
+            self.pool = None
 
 
 class Replica(Database):
@@ -112,9 +117,9 @@ class ReportService(Canary):
 ## 执行到一半失败的钩子
 
 执行到一半抛出的 `@start` 会立即运行本单元的 `@stop`，`start()` 随后释放它启动的依赖。
-`@stop` 应只释放实际获取到的资源——上例中 `driver` 默认为 `None` 正是为此。
+`@stop` 应只释放实际获取到的资源——上例中 `pool` 默认为 `None` 正是为此。
 
-## 钩子里的阻塞操作
+## 钩子里的阻塞操作 {#blocking-work-in-hooks}
 
 同步钩子在事件循环里执行。耗时的同步钩子会拖住所有与它一起进入的单元，而不只是依赖它的
 单元。把阻塞调用放到线程里：
@@ -149,7 +154,10 @@ except TimeoutError:
 守护进程的停机常常不是一步：先停止接收新的工作，把在途的做完，然后才回收资源。`@stop` 只能
 表达后一半。前一半用一对自定义阶段，离开它时本单元在前——根先关闸，再轮到下面的单元排空：
 
-```python
+<!-- verify -->
+```python title="shutdown.py"
+import asyncio
+
 from canary_framework import Canary, Phase, dep, enter, leave, start, stop
 
 drain = Phase("drain")
@@ -157,37 +165,70 @@ serving = Phase("serving", after=start, leave=drain)
 
 
 class Worker(Canary):
-    queue = dep(Queue)
+    @start
+    def prepare(self):
+        self.pending = []
 
     @drain
-    async def finish(self) -> None:
-        await self.queue.join()             # 把在途的做完
+    async def finish(self):
+        await asyncio.gather(*self.pending)
+        print("worker drained")
 
     @stop
-    async def cancel(self) -> None:
-        self.task.cancel()
+    def close(self):
+        print("worker stopped")
 
 
 class Daemon(Canary):
     worker = dep(Worker)
 
-    async def start(self) -> None:
+    async def start(self):
         await super().start()
         await enter(self, serving)
 
-    async def stop(self) -> None:
-        await leave(self, serving)          # @drain，本单元在前
-        await super().stop()                # @stop
+    @serving
+    def accept(self):
+        self.accepting = True
+
+    def submit(self, job):
+        if self.accepting:
+            self.worker.pending.append(asyncio.create_task(job()))
 
     @drain
-    def refuse(self) -> None:
-        self.accepting = False              # 不再接新的
+    def refuse(self):
+        self.accepting = False
+        print("gate closed")
+
+    async def stop(self):
+        try:
+            await leave(self, serving)
+        finally:
+            await super().stop()
+
+
+async def main():
+    async with Daemon() as daemon:
+        daemon.submit(lambda: asyncio.sleep(0.01))
+        print("job accepted")
+
+
+asyncio.run(main())
 ```
 
-`async with Daemon()` 与直接调用 `start()` / `stop()` 都会经过这两个覆盖的方法。停机的顺序是
-`Daemon.refuse` → `Worker.finish` → `Worker.cancel` → 队列的 `@stop`。`leave(self, serving)`
-不动 `start`，所以排空期间整张图仍然是启动着的；重复调用 `stop()` 是空操作，重启之后
-`serving` 会重新进入。
+```text title="python shutdown.py"
+job accepted
+gate closed
+worker drained
+worker stopped
+```
+
+先看 `gate closed` 和 `worker drained` 的顺序。`leave(self, serving)` 先调用
+`Daemon.refuse` 阻止提交，再调用 `Worker.finish` 等待任务。此时 `start` 阶段仍然有效，
+任务可以继续使用依赖。`super().stop()` 最后才关闭工作单元。若只在 `@stop` 里取消任务，
+刚接下的工作可能丢失。
+
+例子只提交一个短任务。常驻进程要移除已完成的任务、处理任务异常并设置排空期限，
+否则慢任务会一直推迟停机。
 
 ## 接入宿主
 

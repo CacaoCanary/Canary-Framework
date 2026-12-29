@@ -14,7 +14,13 @@ pip install "canary-framework[config]"
 
 ## Usage
 
-```python
+Set an environment variable to the string `12`. What type reaches the service at startup?
+
+<!-- verify -->
+```python title="settings_demo.py"
+import asyncio
+import os
+
 from canary_framework import Canary, dep, start
 from canary_framework.config import Settings
 from pydantic_settings import SettingsConfigDict
@@ -31,8 +37,23 @@ class Database(Canary):
     config = dep(AppConfig)
 
     @start
-    async def connect(self) -> None:
-        self.pool = await open_pool(self.config.dsn, size=self.config.pool_size)
+    def show_size(self) -> None:
+        size = self.config.pool_size
+        print(size, type(size).__name__)
+
+
+async def main():
+    os.environ["APP_POOL_SIZE"] = "12"
+    async with Database():
+        pass
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python settings_demo.py"
+12 int
 ```
 
 Reading the environment and `.env`, and validating types, is all pydantic-settings — written

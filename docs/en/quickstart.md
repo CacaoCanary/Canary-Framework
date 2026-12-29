@@ -1,108 +1,147 @@
 # Quick Start
 
+Open an in-memory database, compute `6 × 7`, and close the connection. All you need is
+Python 3.12 or newer. The program only constructs `UserService`. As you run it, look for
+what creates the database and what closes it.
+
 ## Install
 
 ```bash
 pip install canary-framework
 ```
 
-Requires Python 3.12 or newer. A plain install is equivalent to `canary-framework[core]`.
-It uses only the standard library and includes the [test helpers](extensions/test.md) `running()` and `unit()`.
+The default install is equivalent to `[core]`. It uses only the standard library and includes
+the [testing helpers](extensions/test.md) `running()` and `unit()`.
 
-Install extras as needed, for example with `pip install "canary-framework[web]"`.
+??? info "Which extra should I install?"
+    | Extra | Use it to |
+    | --- | --- |
+    | `[config]` | Load [settings](extensions/config.md) from files and environment variables. |
+    | `[app]` | Build an [ASGI application](extensions/app.md) with uploads and OpenAPI. |
+    | `[server]` | Run an existing ASGI app with [Server](extensions/server.md). |
+    | `[web]` | Use `app` and `server` together. |
+    | `[all]` | Install every runtime feature, `web` plus `config`. |
+    | `[docs]` | Build this documentation locally. |
+    | `[test]` | Run core tests. |
+    | `[dev]` | Install `all`, `test` and development tools. Add `docs` for documentation. |
 
-- `config` provides [configuration](extensions/config.md).
-- `app` provides the [ASGI application](extensions/app.md), including uploads and OpenAPI.
-  `server` provides the [ASGI server](extensions/server.md).
-- `web` combines `app` and `server`. For all runtime features use `all`, which combines `web` and `config`.
-- `docs` installs the documentation tools. `test` installs the test tools.
-  `dev` includes `all`, `test` and contributor tools. Install `canary-framework[dev,docs]` to work on both code and documentation.
+    ```bash
+    pip install "canary-framework[web]"
+    pip install "canary-framework[dev,docs]"
+    ```
 
 ## Your first unit
 
-A unit is a plain class that subclasses `Canary`. It is constructed with no arguments, and its
-behaviour lives in phase hooks.
+Save the whole block as `main.py` and run `python main.py`. Read from the `async with` at
+the bottom. Follow `UserService.database = dep(Database)` to `Database` and from there to `Config`.
 
-```python
-from canary_framework import Canary, init
+<!-- verify -->
+```python title="main.py"
+import asyncio
+import sqlite3
+
+from canary_framework import Canary, dep, init, start, stop
 
 
 class Config(Canary):
     @init
-    def load(self) -> None:
-        self.dsn = "postgresql://localhost/dev"
-```
-
-A method marked `@init` runs during the `init` phase. Hooks may be synchronous or
-`async def`; the framework decides whether to await by looking at the return value.
-
-## Declare dependencies
-
-Use `dep()`. You choose the attribute name:
-
-```python
-from canary_framework import Canary, dep, start, stop
+    def load(self):
+        self.path = ":memory:"
+        print("1  config loaded")
 
 
 class Database(Canary):
     config = dep(Config)
+    conn = None
 
     @start
-    async def connect(self) -> None:
-        self.pool = await open_pool(self.config.dsn)
+    def connect(self):
+        self.conn = sqlite3.connect(self.config.path)
+        print("2  database opened")
 
     @stop
-    async def close(self) -> None:
-        await self.pool.close()
-```
-
-`self.config` has type `Config` — type checkers and IDEs see it.
-
-## Run it
-
-```python
-import asyncio
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+            print("4  database closed")
 
 
 class UserService(Canary):
     database = dep(Database)
 
+    def answer(self):
+        row = self.database.conn.execute("SELECT 6 * 7").fetchone()
+        return row[0]
 
-async def main() -> None:
+
+async def main():
     async with UserService() as service:
-        rows = await service.database.pool.fetch("select 1")
-        print(rows)
+        print("3  answer =", service.answer())
 
 
 asyncio.run(main())
 ```
 
-Entering `async with` enters `init` then `start`; leaving reclaims. The whole graph
-(`Config` → `Database` → `UserService`) comes up in dependency order on its own.
+```text title="python main.py"
+1  config loaded
+2  database opened
+3  answer = 42
+4  database closed
+```
+
+## Declare dependencies
+
+`dep(Config)` asks Canary for the `Config` instance in this scope. You choose the name
+`config`. Another unit can call it `settings` and still receive [the same object](dependency-injection.md#sharing).
+
+## Run it
+
+Follow the numbered lines in the output.
+
+1. `@init` sets the path. Every unit in this graph must finish initialization before any connection opens.
+2. `@start` opens the database using the path written in step one.
+3. The body of `async with` can now query the open connection.
+4. When the block ends, `UserService` exits first, followed by `Database`. Closing the connection discards the in-memory database.
+
+??? question "If you remove the 7 from SELECT, will the connection leak?"
+    Change the SQL to `"SELECT 6 *"`. Line 3 disappears and SQLite raises `OperationalError`.
+    You still get line 4. Now make `sqlite3.connect` raise. Canary still calls `close`,
+    but `conn` is `None`. The guard avoids trying to close a connection you never acquired.
+
+!!! note "Why synchronous SQLite?"
+    An in-memory query keeps the example within the standard library. Synchronous hooks occupy
+    the event loop thread. For longer I/O, use an asynchronous driver and await connection and
+    cleanup inside `async def` hooks.
 
 ## The four actions
 
-For step-by-step control, use the explicit form — it behaves exactly like `async with`:
+When the host controls timing, split construction, initialization, startup and shutdown.
+Replace `main` in the program above with this function.
 
 ```python
-service = UserService()
-await service.init()     # every @init
-await service.start()    # every @start
-await service.stop()     # every @stop, in reverse
+async def main():
+    service = UserService()
+    await service.init()
+    await service.start()
+    try:
+        print("3  answer =", service.answer())
+    finally:
+        await service.stop()
 ```
 
-Calling `start()` without `init()` raises `LifecycleError` rather than silently skipping a
-phase.
+A failed `start()` handles its own rollback. After successful startup, `finally` ensures
+cleanup if your query raises. Skipping `init()` raises `LifecycleError`.
+[Step through a rollback](lifecycle.md#rollback).
 
 ## What belongs in which phase
 
-- **Construction**: nothing. A unit must be constructible with no arguments, and dependencies
-  are not available yet.
-- **`@init`**: preparation that needs only dependencies and acquires nothing external —
-  validation, building indexes, deriving values.
-- **`@start`**: acquire resources, start background tasks. Only what is acquired here is
-  reclaimed by `@stop`.
-- **`@stop`**: release what `@start` acquired.
+| Ask yourself | Where | Why |
+| --- | --- | --- |
+| Do I only need default values? | No-argument construction | Dependencies are still unavailable. |
+| Is this value valid after a restart? | `@init` | The graph retains initialization results across restarts. |
+| Do I need to acquire the resource on every run? | `@start` | A closed connection needs replacing. |
+| What happens if startup fails halfway? | `@stop` | Release only acquired resources and clear their handles. |
 
 ## Complete examples
 

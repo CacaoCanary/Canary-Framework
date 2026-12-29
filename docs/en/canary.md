@@ -4,23 +4,54 @@ A unit is a plain class that subclasses `Canary`. `Canary` does two things: it p
 into the dependency graph (so others may `dep()` it), and it gives the class four lifecycle
 actions.
 
-```python
-from canary_framework import Canary, dep, init, start, stop
+If you reopen the same counter twice, does it start over? Put initialization and startup in
+separate hooks and try two runs.
+
+<!-- verify -->
+```python title="counter.py"
+import asyncio
+
+from canary_framework import Canary, init, start, stop
 
 
-class Database(Canary):
-    config = dep(Config)
+class Counter(Canary):
+    @init
+    def prepare(self):
+        self.runs = 0
+        print("init")
 
     @start
-    async def connect(self) -> None:
-        self.pool = await open_pool(self.config.dsn)
+    def begin(self):
+        self.runs += 1
+        print("start", self.runs)
 
     @stop
-    async def close(self) -> None:
-        await self.pool.close()
+    def finish(self):
+        print("stop", self.runs)
+
+
+async def main():
+    counter = Counter()
+    for _ in range(2):
+        async with counter:
+            pass
+
+
+asyncio.run(main())
 ```
 
-Beyond that it stays a plain Python class: it can be subclassed, mixed in and nested.
+```text title="python counter.py"
+init
+start 1
+stop 1
+start 2
+stop 2
+```
+
+Both blocks use the same instance. Exiting the first clears its `@start` record but keeps
+its `@init` record and its `runs` attribute. Move `counter = Counter()` inside the loop.
+You will get two `init` lines and two `start 1` lines. Each new root creates a separate
+[scope](dependency-injection.md#sharing).
 
 ## The four actions
 
@@ -55,12 +86,28 @@ and read the values from those dependencies in @init or @start.
 Turn the constructor argument into a dependency and read the value in a hook:
 
 ```python
+import sqlite3
+
+from canary_framework import Canary, dep, start, stop
+
+
+class Config(Canary):
+    dsn = ":memory:"
+
+
 class Database(Canary):
     config = dep(Config)
+    conn = None
 
     @start
-    async def connect(self) -> None:
-        self.pool = await open_pool(self.config.dsn)
+    def connect(self) -> None:
+        self.conn = sqlite3.connect(self.config.dsn)
+
+    @stop
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
 ```
 
 The constraint is deliberate: `@start` has a matching `@stop`, while construction has no

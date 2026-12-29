@@ -1,3 +1,7 @@
+---
+lab: request
+---
+
 # Web 应用
 
 `canary_framework.web.asgi.app` 是一个小的 Web 框架：路由是单元，应用也是单元，而且应用单元
@@ -11,6 +15,81 @@ pip install "canary-framework[web]"        # 应用 + 本框架的服务器单�
 连接池、客户端等长寿命单元用 `dep()` 声明。每个请求及 WebSocket 连接独有的资源用
 [`Inject`](injection.md) 获取。`[app]` 包含[文件上传](http.md)、[中间件与拦截器](middleware.md)、
 [OpenAPI](openapi.md) 和[可观测性](observability.md)。
+
+## 一个请求会经过哪些检查？ {#trace}
+
+想象读者访问 `/books/x`。图书编号应该是整数，但来访者还没有会员资格。
+应该先告诉他编号有误，还是先拒绝访问？选择下面任意一条请求，看框架在哪一步做出决定。
+
+<!-- canary-trace -->
+
+### 不开端口，运行三次请求
+
+安装 `pip install "canary-framework[app]" httpx`，保存为 `requests_demo.py`。
+`httpx` 是这里的测试客户端。它把请求直接交给 ASGI 应用，`async with LibraryApi()`
+负责初始化和回收。示例用一个请求头演示顺序，正式应用需要校验真实凭据。
+
+<!-- verify -->
+```python title="requests_demo.py"
+import asyncio
+from typing import Annotated
+
+import httpx
+
+from canary_framework import dep
+from canary_framework.web.asgi.app import App, Connection, Guard, Inject, get, use
+
+
+class Member(Guard):
+    async def check(self, connection: Connection) -> bool:
+        return connection.headers.get("x-member") == "yes"
+
+
+def language() -> str:
+    print("provider")
+    return "en"
+
+
+class LibraryApi(App):
+    member = dep(Member)
+
+    @get("/books/{book_id}")
+    @use(Member)
+    async def book(
+        self, book_id: int, lang: Annotated[str, Inject(language)]
+    ) -> dict[str, object]:
+        return {"id": book_id, "lang": lang}
+
+
+async def main() -> None:
+    async with LibraryApi() as api:
+        transport = httpx.ASGITransport(app=api)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for path, member in [("7", "yes"), ("x", "yes"), ("x", "no")]:
+                r = await client.get(f"/books/{path}", headers={"x-member": member})
+                data = r.json()
+                if r.status_code == 422:
+                    data = data["detail"][0]["loc"]
+                print(r.status_code, data)
+
+
+asyncio.run(main())
+```
+
+```text title="python requests_demo.py"
+provider
+200 {'id': 7, 'lang': 'en'}
+422 ['path', 'book_id']
+403 {'detail': 'Forbidden'}
+```
+
+`provider` 只出现一次。第一条请求通过会员检查和参数校验，`book_id` 从字符串转成整数。
+第二条请求在校验时结束，输出只摘取错误位置。第三条的路径同样无效，`Member` 更早拒绝访问，
+连参数校验都跳过了。把 `"x"` 换成 `"7"` 再试，第三条仍会得到 `403`。
+
+**顺序影响成本。** [拦截器](middleware.md)可以在读取请求体前拒绝访问，但拿到的是原始路径参数。
+依赖已校验业务字段的查询适合放到[提供者](injection.md)里，避免无效输入也借出数据库连接。
+如果要观察整次请求，包括被拒绝的请求，可以在路由外包一层 [Monitor](observability.md)。
 
 ## 谁来服务它
 
@@ -38,7 +117,10 @@ uvicorn main:app --reload
 !!! note "暂行 API"
     扩展包在稳定之前可能在次版本中调整，见[版本与兼容性](../versioning.md#extensions)。
 
-## 一个完整的例子
+## 图书馆的路由如何组合 {#a-complete-example}
+
+下面是较大服务的**结构片段**。`ReaderService`、`LoanApi`、领域模型和异常由业务项目提供。
+从 `Gateway.library` 沿 `dep()` 读到 `ReaderApi.show`，沿途的前缀组成 `/api/readers/{reader_id}`。
 
 ```python
 import asyncio

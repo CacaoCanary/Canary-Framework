@@ -47,6 +47,19 @@ uv run mkdocs build --strict                # 改了文档时 / when docs change
    Open a PR. Behaviour changes must update the English and Chinese docs and the
    `[Unreleased]` section of `CHANGELOG.md`.
 
+## 可运行的文档示例 / Runnable documentation examples
+
+完整示例应在中英文页面中都提供。参照 `docs/zh/quickstart.md`，在带有 `title="main.py"`
+的 Python 代码块前单独写一行 `<!-- verify -->`，紧接一个标题为 `python main.py` 的
+`text` 代码块，写入程序的标准输出。运行 `uv run pytest tests/test_docs.py` 验证。
+每个程序都在独立的临时目录运行，使用固定输入，避免打印随机端口、耗时或对象地址。
+
+Provide complete programs in both languages. Follow `docs/en/quickstart.md`. Put
+`<!-- verify -->` on its own line above a Python block titled `main.py`, followed by a
+`text` block titled `python main.py` containing stdout. Run `uv run pytest tests/test_docs.py`
+to check the examples in fresh directories. Use deterministic inputs and avoid printing
+random ports, durations or object addresses.
+
 ## 分支与合并 / Branches and merging
 
 - `main` 受保护：只能通过 PR 合并，CI（测试矩阵、无扩展依赖环境下的核心测试、文档构建、PR 标题检查）须全部通过，

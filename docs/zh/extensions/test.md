@@ -10,6 +10,48 @@ from canary_framework.test import running, unit
 !!! note "暂行 API"
     扩展包在稳定之前可能在次版本中调整，见[版本与兼容性](../versioning.md#extensions)。
 
+## 换掉时间来源 {#clock}
+
+如果定时任务依赖系统时钟，测试就很难重现。这里把时钟换成固定值，同时检查测试与业务拿到的是否为同一个对象。
+
+<!-- verify -->
+```python title="fake_clock.py"
+import asyncio
+
+from canary_framework import Canary, dep
+from canary_framework.test import running, unit
+
+
+class Clock(Canary):
+    def now(self):
+        raise NotImplementedError
+
+
+class ManualClock(Clock):
+    def now(self):
+        return 30
+
+
+class Job(Canary):
+    clock = dep(Clock)
+
+
+async def main():
+    clock = ManualClock()
+    async with running(Job, {Clock: clock}) as job:
+        print("time =", job.clock.now())
+        print("same instance:", unit(job, Clock) is clock)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python fake_clock.py"
+time = 30
+same instance: True
+```
+
 ## `running`：带替身启动一张图
 
 ```python
