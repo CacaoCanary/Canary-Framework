@@ -288,3 +288,16 @@ async def test_wrong_origin_cannot_be_enabled_by_mutating_the_pool() -> None:
         api.http.base_url = "https://elsewhere.test"
         with pytest.raises(httpx.RequestError, match="across origins"):
             await api.http.get("/")
+
+
+async def test_log_identifies_upstream_without_url_or_headers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    name = "canary_framework.cloud.client"
+    with caplog.at_level("DEBUG", name):
+        async with Upstream() as api, Context(api) as ctx:
+            ctx.bind(REQUEST_ID, "order-42")
+            await api.http.get("/private?token=secret", headers={"Authorization": "secret"})
+    (record,) = [r for r in caplog.records if r.name == name]
+    assert vars(record)["request_id"] == "order-42"
+    assert record.getMessage() == "Upstream sending GET"

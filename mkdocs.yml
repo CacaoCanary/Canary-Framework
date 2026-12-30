@@ -10,7 +10,7 @@ edit_uri: edit/main/docs/
 
 theme:
   name: material
-  custom_dir: templates
+  custom_dir: docs/templates
   font: false
   logo: assets/canary.svg
   favicon: assets/canary.svg
@@ -42,8 +42,8 @@ theme:
   icon:
     repo: fontawesome/brands/github
 
-watch:
-  - templates
+exclude_docs: |
+  /templates/
 
 extra_css:
   - assets/guide.css
@@ -78,6 +78,7 @@ plugins:
             Dependencies: 依赖
             Lifecycle: 生命周期
             Execution contexts: 执行上下文
+            Logging: 日志
             Patterns: 常见用法
             Extensions: 扩展
             Web: Web 开发
@@ -133,6 +134,7 @@ nav:
       - Dependencies: dependency-injection.md
       - Lifecycle: lifecycle.md
       - Execution contexts: context.md
+      - Logging: logging.md
       - Patterns: patterns.md
   - Extensions:
       - Testing: extensions/test.md

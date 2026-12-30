@@ -5,10 +5,9 @@ on:
     branches: [main]
     paths:
       - "docs/**"
-      - "templates/**"
       - "mkdocs.yml"
       - "CONTRIBUTING.md"
-      - "GOVERNANCE.md"
+      - ".github/GOVERNANCE.md"
   workflow_dispatch:
 
 permissions:

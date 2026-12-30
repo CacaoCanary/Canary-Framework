@@ -3,17 +3,6 @@
 Canary 只做一件事：把与应用同寿命的对象连接起来，并运行它们的启动与关闭。本页说明它适合
 什么、不适合什么，以及与其他 Python 库的比较。
 
-下面对比表中的每一行都是实测结果，而非凭印象：
-[`benchmarks/comparison.py`](https://github.com/CacaoCanary/Canary-Framework/blob/main/benchmarks/comparison.py)
-用每个库搭建同一张小图并打印结果。可以自己运行：
-
-```bash
-uv run --python 3.13 benchmarks/comparison.py
-```
-
-测量于 2026-10-13，Python 3.13；各库版本固定在脚本头部。在 Python 3.12 上，dependency-injector
-会多装一个第三方包（`typing-extensions`），其余结果相同。
-
 ## 适合的场景
 
 - **异步服务、守护进程与后台任务**，其中长寿命对象持有资源——连接池、客户端、后台任务——
@@ -43,7 +32,9 @@ uv run --python 3.13 benchmarks/comparison.py
 场景：`Config`，两个互不依赖、各需 0.1 秒获取的资源 `Database` 与 `Cache`，以及同时需要二者的
 `Service`。
 
-以下对比保留 1.2.0 当时的结果。新版内核已提供[执行上下文](context.md)。
+这张表保留了 2026-10-13 在 Python 3.13 上对 Canary 1.2.0 的实测结果。
+[当时的对比脚本](https://github.com/CacaoCanary/Canary-Framework/blob/a2f27346b585ec1c47963654e108552d1fbaee93/benchmarks/comparison.py)记录了各库的版本和测试方法。
+新版内核已提供[执行上下文](context.md)。
 
 | | Canary 1.2.0 | dishka 1.10.1 | dependency-injector 4.49.1 | injector 0.24.0 | FastAPI `Depends` 0.141.1 |
 |---|---|---|---|---|---|

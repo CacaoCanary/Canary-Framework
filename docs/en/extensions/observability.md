@@ -4,6 +4,8 @@
 to share metrics and the dependency graph. It ships with `canary-framework[app]`. The example
 also uses [Server](server.md), available with `canary-framework[web]`.
 
+Enable [access logging](../logging.md) to see request outcomes. Add `Monitor` for request IDs, metrics or probes.
+
 ## What does a request leave behind? {#request-event}
 
 Start with the completion event. Send two requests with different book IDs and distinct request IDs. Run `pip install "canary-framework[app]" httpx` for this example.

@@ -193,7 +193,7 @@ async with Gateway():  # 依赖先启动，然后开始监听
 
 提问与想法请到 [Discussions](https://github.com/CacaoCanary/Canary-Framework/discussions)，
 bug 请提 [Issues](https://github.com/CacaoCanary/Canary-Framework/issues)。另见
-[贡献指南](CONTRIBUTING.md)、[项目治理](GOVERNANCE.md) 与 [安全策略](SECURITY.md)。
+[贡献指南](CONTRIBUTING.md)、[项目治理](.github/GOVERNANCE.md) 与 [安全策略](.github/SECURITY.md)。
 
 ## 许可证
 

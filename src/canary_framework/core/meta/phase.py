@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import KW_ONLY, dataclass
 
-from canary_framework.core.errors import DeclarationError
+from canary_framework.common import DeclarationError
 
 PHASES = "__canary_phases__"
 TARGET = "__canary_target__"

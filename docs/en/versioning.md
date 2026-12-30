@@ -38,7 +38,7 @@ The stability promise covers:
 
 It does **not** cover:
 
-- anything under `canary_framework.core.*` that is not re-exported from `canary_framework`;
+- anything under `canary_framework.common.*` or `canary_framework.core.*` that is not re-exported from `canary_framework`;
 - names that start with an underscore;
 - the text of exception messages and notes;
 - diagnostic data formats of `Scope.graph` and `phase_results()`. Public access and replacement methods remain covered.

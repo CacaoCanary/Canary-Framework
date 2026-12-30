@@ -26,36 +26,37 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent / "src" / "canary_framewor
 
 # 层号越小越底层；一个模块只能 import 同层或更低层。
 LAYERS = {
-    "core.errors": 0,
+    "common": 0,
     "core.meta": 1,
-    "core.flow": 2,
-    "core.canary": 3,
-    "core": 4,
-    "": 5,
-    "test": 6,
-    "config": 6,
-    "web": 6,
-    "cloud": 6,
-    "cloud.client.http": 7,
-    "cloud.client": 8,
-    "web.asgi.protocol": 7,
-    "web.asgi": 8,
-    "web.asgi.server.http": 9,
-    "web.asgi.server": 10,
-    "web.asgi.app.sync": 9,
-    "web.asgi.app.injection": 9,
-    "web.asgi.app.forms": 9,
-    "web.asgi.app.http": 9,
-    "web.asgi.app.routes": 10,
-    "web.asgi.app.params": 10,
-    "web.asgi.app.websocket": 10,
-    "web.asgi.app.observability": 10,
-    "web.asgi.app.binding": 11,
-    "web.asgi.app.middleware": 11,
-    "web.asgi.app.router": 12,
-    "web.asgi.app.app": 13,
-    "web.asgi.app.openapi": 14,
-    "web.asgi.app": 15,
+    "core.graph": 2,
+    "core.context": 3,
+    "core.flow": 4,
+    "core.canary": 5,
+    "core": 6,
+    "": 7,
+    "test": 8,
+    "config": 8,
+    "web": 8,
+    "cloud": 8,
+    "cloud.client.http": 9,
+    "cloud.client": 10,
+    "web.asgi.protocol": 9,
+    "web.asgi": 10,
+    "web.asgi.server.http": 11,
+    "web.asgi.server": 12,
+    "web.asgi.app.sync": 11,
+    "web.asgi.app.http.connection": 12,
+    "web.asgi.app.http.headers": 11,
+    "web.asgi.app.http": 13,
+    "web.asgi.app.metrics": 14,
+    "web.asgi.app.routing.routes": 14,
+    "web.asgi.app.injection": 15,
+    "web.asgi.app.routing.middleware": 16,
+    "web.asgi.app.routing": 17,
+    "web.asgi.app.routing.dispatch": 18,
+    "web.asgi.app.app": 19,
+    "web.asgi.app.openapi": 20,
+    "web.asgi.app": 21,
 }
 
 #: 扩展包。带点的是子包：它可以依赖自己的各级父包，除此之外扩展包之间互不依赖。
@@ -139,7 +140,7 @@ def test_protocol_dependencies_stay_in_their_extensions() -> None:
         external = (
             {name.split(".")[0] for name in names} - sys.stdlib_module_names - {"canary_framework"}
         )
-        if module.split(".")[0] in {"", "core", "test"} or module in {
+        if module.split(".")[0] in {"", "common", "core", "test"} or module in {
             "cloud",
             "cloud.client",
             "web",
@@ -154,7 +155,7 @@ def test_protocol_dependencies_stay_in_their_extensions() -> None:
 
 
 def _extension(module: str) -> str | None:
-    """模块所属的扩展包：最长前缀匹配，所以 ``web.asgi.app.router`` 属于 ``web.asgi.app``。"""
+    """模块所属的扩展包：最长前缀匹配，所以 ``web.asgi.app.routing.router`` 属于 ``web.asgi.app``。"""
     owners = [e for e in EXTENSIONS if module == e or module.startswith(e + ".")]
     return max(owners, key=len, default=None)
 
@@ -178,6 +179,7 @@ def test_no_module_imports_a_layer_above_itself() -> None:
 def test_every_extension_is_on_disk() -> None:
     assert sorted(p.name for p in ROOT.iterdir() if p.is_dir() and p.name != "__pycache__") == [
         "cloud",
+        "common",
         "config",
         "core",
         "test",
@@ -243,9 +245,15 @@ def test_importing_the_package_loads_nothing_but_the_core() -> None:
     probe = (
         "import sys\n"
         "import sysconfig\n"
+        "import logging\n"
+        "def logging_state():\n"
+        "    root = logging.getLogger()\n"
+        "    return (root.level, tuple(root.handlers), logging.getLoggerClass(), logging.getLogRecordFactory())\n"
+        "log_before = logging_state()\n"
         "before = set(sys.modules)\n"
         "import canary_framework\n"
         "import canary_framework.test\n"
+        "assert logging_state() == log_before\n"
         "added = {name.split('.')[0] for name in set(sys.modules) - before}\n"
         "stdlib = sysconfig.get_path('stdlib')\n"
         "site = tuple(sysconfig.get_path(k) for k in ('purelib', 'platlib'))\n"

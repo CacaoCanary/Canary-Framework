@@ -20,22 +20,27 @@ Expand a layer to see its role in startup.
     and `start()` in order and calls `stop()` when the block exits, even on a business error.
     The host only needs these public actions.
 
-??? abstract "flow · Execution and cleanup"
-    `Scope` owns the instances and graph progress. The compiler validates the plan and the scheduler follows its stages in both directions.
+??? abstract "flow · Scheduling and shutdown"
+    The scheduler follows the compiled stages. Each unit waits for its dependencies during startup and for its consumers during shutdown.
+
+??? abstract "context · One execution"
+    `Context` borrows an entry unit, tracks bindings and deadlines and releases resources in reverse order.
+
+??? abstract "graph · Dependencies and instances"
+    `Plan` records edges and stage order. One root owns a `Scope` containing instances, progress and each stage's `Entry`.
 
 ??? abstract "meta · Declarations and inspection"
     `@start` marks a method. `dep()` returns a descriptor holding a type. A walk through
     the inheritance hierarchy collects declarations. Overriding an attribute replaces a
     declaration without a separate registry.
 
-??? abstract "errors · Error contracts"
-    Invalid declarations, dependency cycles and phase ordering errors have distinct types.
-    Any layer can report a failure. A caller can decide whether to correct configuration
-    or abort startup.
+??? abstract "common · Errors and logging"
+    `CanaryError` lets callers handle failures by type. `CanaryLog` uses loggers configured by the host.
+    Both depend only on the standard library.
 
 </div>
 
-The order `canary → flow → meta → errors` allows imports pointing down across layers.
+The order `canary → flow → context → graph → meta → common` allows imports pointing down across layers.
 `tests/test_layering.py` inspects imports and fails on a reverse dependency.
 This keeps HTTP knowledge outside the core while extensions reuse its lifecycle.
 
@@ -130,14 +135,15 @@ that block the same event loop cannot overlap their waits. Read about
 
 | Module | Contents |
 |---|---|
-| `core/errors.py` | Five exceptions, all inheriting `CanaryError` |
+| `common/error.py` | Five exceptions, all inheriting `CanaryError` |
+| `common/log.py` | [CanaryLog](logging.md), an extensible standard logging adapter |
 | `core/meta/phase.py` | `Phase` plus `init` / `start` / `stop` |
 | `core/meta/dep.py` | The `Dep` descriptor |
 | `core/meta/introspect.py` | One MRO walk reading dependencies and hooks, cached per class |
-| `core/flow/context.py` | Execution admission, bindings, children and cleanup |
-| `core/flow/entry.py` | Ongoing work, per-entry results and task cleanup |
-| `core/flow/scope.py` | Identity, progress, borrowers and diagnostics |
-| `core/flow/graph.py` | Compile the dependency graph and stage chain, validate declarations |
+| `core/context/execution.py` | Execution admission, bindings, children and cleanup |
+| `core/graph/entry.py` | Ongoing work, per-entry results and task cleanup |
+| `core/graph/scope.py` | Identity, progress, borrowers and diagnostics |
+| `core/graph/plan.py` | Compile the dependency graph and stage chain, validate declarations |
 | `core/flow/invoke.py` | Call hooks and accept ongoing work |
 | `core/flow/enter.py` | Advance to the initialization barrier or readiness target |
 | `core/flow/leave.py` | Seal admission and unwind the graph |
@@ -156,6 +162,11 @@ that block the same event loop cannot overlap their waits. Read about
 | `web/asgi/` | `Application`, `connection_context` and `dispatch` | `core` | none |
 | `web/asgi/app/` | Application units, endpoint table and request handling | `core`, `web`, `web.asgi` | pydantic, python-multipart for multipart uploads |
 | `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn, h11, wsproto |
+
+Within `web/asgi/app/`, `http/` handles connections, forms, requests and responses.
+`injection/` compiles signatures into binding plans. `routing/` handles matching, middleware
+and dispatch. Access logs and `Monitor` share completion tracking in `metrics/`.
+`openapi/` builds contracts from the endpoint table. Import the public API from `canary_framework.web.asgi.app`.
 
 Web and Cloud share the core `Context`, its `REQUEST_ID` binding and the remaining budget.
 `Monitor` binds the ID on ingress. `Client` reads it when forwarding is enabled. A worker can

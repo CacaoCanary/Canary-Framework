@@ -89,7 +89,7 @@ async with running(Gateway, {AppConfig: AppConfig(greeting="hi")}) as gateway:
   之后再 `start()`，顺序会变成根在前。
 - [常见用法](patterns.md)新增两节：[同一种东西的多个实例](patterns.md#several-instances-of-one-kind)
   与[分两步停机](patterns.md#two-step-shutdown)。
-- `benchmarks/web.py`：同一组接口分别写成应用单元与 FastAPI，逐个场景压测。
+- [1.2 版压测脚本](https://github.com/CacaoCanary/Canary-Framework/blob/v1.2.0/benchmarks/web.py)逐个场景对比了应用单元和 FastAPI 实现的同一组接口。
 - 开发环境：`dev` extra 现在包含扩展包的依赖，新增只含核心测试所需的 `test`；CI 另在没有这些
   依赖的环境里跑核心测试。
 - 完整清单见

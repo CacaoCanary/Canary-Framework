@@ -34,7 +34,7 @@
 
 **不**覆盖：
 
-- `canary_framework.core.*` 下未从 `canary_framework` 重新导出的内容；
+- `canary_framework.common.*` 和 `canary_framework.core.*` 下未从 `canary_framework` 重新导出的内容；
 - 以下划线开头的名字；
 - 异常消息与 note 的文字；
 - `Scope.graph` 与 `phase_results()` 的诊断数据格式。公开的实例访问与替换接口仍受兼容性承诺保护。

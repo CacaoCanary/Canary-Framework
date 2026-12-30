@@ -201,7 +201,7 @@ provisional and may change in a minor release.
 
 Questions and ideas go to [Discussions](https://github.com/CacaoCanary/Canary-Framework/discussions),
 bugs to [Issues](https://github.com/CacaoCanary/Canary-Framework/issues). See
-[CONTRIBUTING](CONTRIBUTING.md), [GOVERNANCE](GOVERNANCE.md) and [SECURITY](SECURITY.md).
+[CONTRIBUTING](CONTRIBUTING.md), [GOVERNANCE](.github/GOVERNANCE.md) and [SECURITY](.github/SECURITY.md).
 
 ## License
 

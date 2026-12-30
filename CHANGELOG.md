@@ -4,6 +4,19 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Added / 新增
+
+- `CanaryLog` extends Python's `logging.LoggerAdapter`. Lifecycle, listener, access and
+  outbound request logs use named Python loggers. The guide covers logging and project layout.
+  新增可继承的 `CanaryLog`，生命周期、监听、访问和出站请求使用标准日志。指南增加项目目录和日志教学。
+
+### Changed / 调整
+
+- `common` holds errors and logging. The core separates graph ownership, execution contexts
+  and scheduling. The ASGI application groups HTTP, injection, routing, metrics and OpenAPI
+  in separate packages. Public imports are unchanged.
+  日志和错误归入 `common`。核心按依赖图、执行上下文和调度拆分，ASGI 应用按职责分包，保留原公开导入。
+
 ## [2.0.0] — 2026-12-30
 
 ### Breaking changes / 破坏性变更

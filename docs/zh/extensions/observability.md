@@ -3,6 +3,8 @@
 `Monitor` 是一个单元。让业务应用和管理服务器都依赖它，两边就能共用请求指标和同一张依赖图。
 它随 `canary-framework[app]` 提供。下面用到 [Server](server.md)，可以安装 `canary-framework[web]`。
 
+只想看请求结果时，打开[访问日志](../logging.md)即可。需要请求标识、指标或探针时再引入 `Monitor`。
+
 ## 一次请求留下什么？ {#request-event}
 
 先看完成事件。连发两次请求，换掉图书编号，为每次请求传入一个可辨认的 ID。运行这个例子需要 `pip install "canary-framework[app]" httpx`。

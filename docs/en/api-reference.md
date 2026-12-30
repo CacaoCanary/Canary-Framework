@@ -12,10 +12,16 @@ from canary_framework import (
     Running, Entry, entry_of,                     # ongoing work
     init, start, stop, Phase,                     # phases
     Scope, scope_of, deps_of,                     # engine
+    CanaryLog,
     CanaryError, DeclarationError, ConstructionError,
     CircularDependencyError, LifecycleError,      # exceptions
 )
 ```
+
+## [Logging](logging.md)
+
+`CanaryLog(logger, extra=None)` accepts a standard `logging.Logger` and optional shared fields.
+Per-call `extra` overrides matching fields. Subclasses can override `process`.
 
 ## [Execution contexts](context.md)
 

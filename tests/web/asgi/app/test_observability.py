@@ -234,7 +234,11 @@ async def test_cancellation_during_a_stop_hook_is_visible_after_reset() -> None:
     await root.stop()
 
 
-async def test_concurrent_contexts_cancellation_and_stream_duration() -> None:
+async def test_concurrent_contexts_cancellation_and_stream_duration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    access = "canary_framework.web.access"
+    caplog.set_level("INFO", logger=access)
     monitor = Monitor()
     events: list[RequestEvent] = []
     monitor.observe(events.append)
@@ -269,6 +273,7 @@ async def test_concurrent_contexts_cancellation_and_stream_duration() -> None:
     await both.wait()
     assert request_id() is None
     assert not events
+    assert not any(r.name == access for r in caplog.records)
     assert 'canary_requests_in_flight{protocol="http"} 2' in monitor.metrics()
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -277,6 +282,9 @@ async def test_concurrent_contexts_cancellation_and_stream_duration() -> None:
     await second
     assert [(e.request_id, e.outcome) for e in events] == [("first", "cancelled"), ("second", "ok")]
     assert all(e.duration_seconds > 0 and e.route == "/items/{item}" for e in events)
+    assert [
+        (vars(r)["request_id"], vars(r)["outcome"]) for r in caplog.records if r.name == access
+    ] == [("first", "cancelled"), ("second", "ok")]
     assert 'canary_requests_in_flight{protocol="http"} 0' in monitor.metrics()
 
 

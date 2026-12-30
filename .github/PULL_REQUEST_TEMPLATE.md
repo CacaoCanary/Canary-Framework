@@ -21,8 +21,8 @@
 
 ## 检查清单 / Checklist
 
-- [ ] `uv run ruff check src/ tests/ benchmarks/` 通过 / passes
-- [ ] `uv run ruff format --check src/ tests/ benchmarks/` 通过 / passes
+- [ ] `uv run ruff check src/ tests/` 通过 / passes
+- [ ] `uv run ruff format --check src/ tests/` 通过 / passes
 - [ ] `uv run mypy` 通过 / passes
 - [ ] 已添加/更新测试 / Tests added or updated
 - [ ] `uv run pytest` 全部通过 / All tests pass

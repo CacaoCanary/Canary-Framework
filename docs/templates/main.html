@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% set zh = config.theme.language == 'zh' %}
+{% set root = nav.homepage.url if nav else '' %}
+{% macro link(path) -%}{{ (root ~ path) | url }}{%- endmacro %}
+{# i18n 在 sitemap.xml 中提供逐页的语言对应关系。Material 默认会把每个译文
+   地址当成独立站点，再从每个页面请求一次不存在的 sitemap.xml。 #}
+{% block site_meta %}
+  {% for line in super().splitlines() if 'rel="alternate"' not in line or 'hreflang=' not in line %}
+    {{ line }}
+  {% endfor %}
+{% endblock %}
+
+{% block header %}
+<svg class="cf-optics" aria-hidden="true" width="0" height="0">
+  <defs>
+    <filter id="cf-optics" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feImage x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
+      <feDisplacementMap in="SourceGraphic" in2="map" scale="30" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  </defs>
+</svg>
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="{{ lang.t('header') }}">
+    <label class="md-header__button md-icon" for="__drawer" aria-label="{{ '菜单' if zh else 'Menu' }}">
+      {% include ".icons/material/menu.svg" %}
+    </label>
+    <a class="cf-brand" href="{{ link('') }}" data-md-component="logo">
+      <img src="{{ 'assets/canary.svg' | url }}" width="38" height="38" alt="">Canary
+    </a>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis"><div data-md-component="header-topic"></div></div>
+    </div>
+    {% set location = page.url.strip('/').split('/')[-1] if page else '' %}
+    {% set guide = ['quickstart', 'dependency-injection', 'lifecycle', 'context', 'canary', 'logging', 'patterns', 'why-canary'] %}
+    {% set web = ['app', 'server', 'injection', 'middleware', 'http', 'openapi', 'observability'] %}
+    <div class="cf-menu">
+      {% for title,path,key in [
+        ('指南' if zh else 'Guide','quickstart/','guide'),
+        ('Web','extensions/app/','web'),
+        ('Cloud','extensions/client/','client'),
+        ('API','api-reference/','api-reference'),
+        ('架构' if zh else 'Architecture','architecture/','architecture'),
+        ('版本记录' if zh else 'Releases','whats-new/','whats-new')] %}
+        {% set active = (key == location or (key == 'guide' and location in guide)
+                        or (key == 'web' and location in web)
+                        or (key == 'whats-new' and location.startswith('whats-new-'))) %}
+        <a href="{{ link(path) }}" {% if active %}class="is-active"{% endif %}>{{ title }}</a>
+      {% endfor %}
+    </div>
+    {% if "material/search" in config.plugins %}
+      {% set search = config.plugins["material/search"] | attr("config") %}
+      <label class="md-header__button md-icon" for="__search" aria-label="{{ lang.t('search.placeholder') }}">
+        {% include ".icons/material/magnify.svg" %}
+      </label>
+      {% include "partials/search.html" %}
+    {% endif %}
+    {% if page and config.extra.alternate %}{% include "partials/alternate.html" %}{% endif %}
+    {% include "partials/palette.html" %}
+    {% include "partials/javascripts/palette.html" %}
+    <a class="cf-repo md-icon" href="{{ config.repo_url }}" aria-label="Canary Framework · GitHub">{% include ".icons/fontawesome/brands/github.svg" %}</a>
+  </nav>
+  <div class="cf-progress" aria-hidden="true"></div>
+</header>
+{% endblock %}
+
+{% block content %}
+  {% if page and page.meta.landing %}
+    {% include "landing.html" %}
+    <div class="cf-home-body">{{ page.content }}</div>
+  {% elif page and page.meta.lab %}
+    {% set labs = {'lifecycle': 'graph', 'request': 'trace', 'architecture': 'timing', 'client': 'calls'} %}
+    {% set name = labs[page.meta.lab] %}
+    {% set diagram %}{% include name ~ '.html' %}{% endset %}
+    {{ super() | replace('<!-- canary-' ~ name ~ ' -->', diagram) }}
+  {% else %}
+    {{ super() }}
+  {% endif %}
+{% endblock %}

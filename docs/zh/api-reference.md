@@ -11,10 +11,16 @@ from canary_framework import (
     Running, Entry, entry_of,                     # 持续工作
     init, start, stop, Phase,                     # 阶段
     Scope, scope_of, deps_of,                     # 引擎
+    CanaryLog,
     CanaryError, DeclarationError, ConstructionError,
     CircularDependencyError, LifecycleError,      # 异常
 )
 ```
+
+## [日志](logging.md)
+
+`CanaryLog(logger, extra=None)` 接受标准库的 `logging.Logger` 和可选共享字段。
+调用时传入的 `extra` 可以覆盖同名字段。支持继承并覆写 `process`。
 
 ## [执行上下文](context.md)
 

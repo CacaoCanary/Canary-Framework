@@ -4,7 +4,7 @@
 用 ``@init`` / ``@start`` / ``@stop`` 声明它在各阶段的行为。
 
 单元仍是普通 Python 类，可以继承、混入、嵌套，也可以覆盖本类的方法并以 ``super()`` 组合。
-本模块是唯一同时依赖声明层与运行层的地方，其余模块的依赖方向严格单向。
+声明交给 meta 解析，由 graph 维护单元的所有权，flow 驱动生命周期。
 """
 
 from __future__ import annotations
@@ -12,10 +12,10 @@ from __future__ import annotations
 import types
 from typing import Literal, Self
 
-from canary_framework.core.errors import DeclarationError, LifecycleError
+from canary_framework.common import DeclarationError, LifecycleError
 from canary_framework.core.flow.enter import initialize, launch
 from canary_framework.core.flow.leave import close, driver
-from canary_framework.core.flow.scope import Scope
+from canary_framework.core.graph.scope import Scope
 from canary_framework.core.meta.dep import Dep
 from canary_framework.core.meta.phase import TARGET, Phase
 from canary_framework.core.meta.phase import start as start_phase

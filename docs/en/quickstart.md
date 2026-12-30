@@ -151,6 +151,70 @@ cleanup if your query raises. Skipping `init()` raises `LifecycleError`.
 | Do I need to acquire the resource on every run? | `@start` | A closed connection needs replacing. |
 | What happens if startup fails halfway? | `@stop` | Release only acquired resources and clear their handles. |
 
+## How to split a growing project {#layout}
+
+The three units above fit in `main.py`. Split the files when the HTTP interface, checkout rules
+and billing client need independent tests. For an order service that calls a payment provider,
+install `canary-framework[web,cloud]`. One possible layout follows.
+
+```text
+pyproject.toml
+orders/
+├── __init__.py
+├── __main__.py
+├── app.py
+├── config.py
+├── api/
+│   ├── __init__.py
+│   └── orders.py
+├── services/
+│   ├── __init__.py
+│   └── checkout.py
+└── client/
+    ├── __init__.py
+    └── billing.py
+tests/
+├── test_checkout.py
+└── test_orders.py
+```
+
+Follow one order through the files.
+
+1. `app.py` wires `Gateway(Server) → OrdersApp(App) → OrdersApi(Router)` with `dep()`.
+   Put settings in `config.py`. Each consumer declares its own dependency on them.
+2. `OrdersApi` in `api/orders.py` validates inputs and declares `checkout = dep(Checkout)`.
+   Keep paths, request headers and HTTP errors here.
+3. `services/checkout.py` decides when to charge and declares `billing = dep(Billing)`.
+   Keep `Billing(Client)`, its URL and credentials in `client/billing.py`.
+   [Replace it](patterns.md#test-doubles) to test checkout rules without opening a port.
+
+The entry point is where you configure [logging](logging.md), start the root and wait for
+the server to stop. Once `Gateway` is assembled, use this entry point and run `python -m orders`
+from the directory containing `pyproject.toml`.
+
+```python title="orders/__main__.py"
+import asyncio
+import logging
+
+from canary_framework import entry_of
+from orders.app import Gateway
+
+
+async def main():
+    logging.basicConfig()
+    logging.getLogger("canary_framework").setLevel(logging.INFO)
+    async with Gateway() as server:
+        await entry_of(server).wait()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Canary follows `dep()` declarations without scanning folders. Skip `client/` if there is no upstream.
+For an external ASGI server, expose `app = OrdersApp()` in `app.py` and let
+[lifespan](extensions/app.md) manage it. You can then omit `Gateway` and this entry point.
+
 ## Hosting
 
 The framework knows nothing about shells. ASGI, a CLI or a message consumer all wire up the
