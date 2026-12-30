@@ -1,14 +1,18 @@
 # Observability
 
-`Monitor` is a unit. Declare it as a dependency of both the application and the management server
-to share metrics and the dependency graph. It ships with `canary-framework[app]`. The example
-also uses [Server](server.md), available with `canary-framework[web]`.
+[Access logs](../logging.md) record the outcome of HTTP requests and WebSocket connections.
+The `Monitor` unit provides programmatic access to completion events, aggregated metrics,
+and health checks. A business application and a management server that depend on the same
+`Monitor` share the metrics and the state of the dependency graph.
 
-Enable [access logging](../logging.md) to see request outcomes. Add `Monitor` for request IDs, metrics or probes.
+`Monitor` ships with `canary-framework[app]`. Applications that also require
+[`Server`](server.md) can install `canary-framework[web]`.
 
-## What does a request leave behind? {#request-event}
+## Request Completion Events {#request-event}
 
-Start with the completion event. Send two requests with different book IDs and distinct request IDs. Run `pip install "canary-framework[app]" httpx` for this example.
+A request ID correlates records for a single request. A route template groups separate
+requests by operation. The following application handles queries for two book identifiers
+and registers a completion listener with `observe()`. The example uses `httpx` to send requests in process.
 
 <!-- verify -->
 ```python title="watch_request.py"
@@ -59,7 +63,7 @@ Labeling metrics with book IDs would create a new time series for each new book.
 share `/books/{book_id}`, keeping the number of route labels constant as the library grows.
 The list is useful for this short example. Forward events to a bounded queue or log sink in a long-running service.
 
-## Separate application and management ports
+## A Separate Management Port
 
 `wrap` observes requests. To expose probes and metrics, explicitly serve `management()` on
 another ASGI server. This example exposes management endpoints on `127.0.0.1:9090` only and
@@ -138,7 +142,7 @@ Management endpoints have no built-in authentication. Bind them to an internal a
 restrict access at the management ingress. Metrics can expose route templates. The graph includes
 class and phase names.
 
-## Readiness checks
+## Readiness Checks
 
 Call `self.monitor.add_check(self.db.ping)` once in `@init` to register a zero-argument check.
 Each readiness probe runs all checks concurrently. Ordinary functions use the thread pool,
@@ -151,7 +155,7 @@ until the check finishes. Borrow resources from a separate root explicitly. A ti
 unready while the worker drains. New probes also return unready during this interval so they
 cannot pile up behind a stuck check. Shutdown waits for the actual thread to return.
 
-## Request IDs and completion events
+## Request IDs and Completion Events
 
 `canary_framework.web` and `canary_framework.web.asgi.app` export the same `request_id()`.
 It reads the current binding of the core `REQUEST_ID` key.
@@ -173,7 +177,7 @@ listener exception is logged and other listeners still run. Events include these
 - `started_at` is a Unix timestamp. `duration_seconds` measures the entire ASGI call on a monotonic clock, including streaming and cleanup.
 - `outcome` is one of `ok`, `rejected`, `error`, `disconnected` and `cancelled`.
 
-## Metrics and snapshots
+## Metrics and Snapshots
 
 `monitor.metrics()` returns the same text as the management endpoint. The in-flight gauge
 `canary_requests_in_flight` and server error counter `canary_request_errors_total` are grouped by

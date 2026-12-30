@@ -1,45 +1,69 @@
-# 为什么选 Canary
+# 框架选型与比较
 
-Canary 只做一件事：把与应用同寿命的对象连接起来，并运行它们的启动与关闭。本页说明它适合
-什么、不适合什么，以及与其他 Python 库的比较。
+依赖注入解决的一个常见问题是如何把对象的创建与使用分开。对于只有一个入口、按顺序打开和关闭资源的
+程序，在入口函数中构造对象并使用 Python 上下文管理器，通常就可以清楚地表达每个资源的生命周期。
 
-## 适合的场景
+当多个服务共享资源，或者同一组服务需要以不同方式组合时，入口函数还需要知道每个服务的间接依赖、
+初始化顺序和失败时的清理规则。Canary 允许各个单元在定义中声明直接依赖，框架从选定的根单元出发，
+推导出本次运行需要的实例及其生命周期顺序。
 
-- **异步服务、守护进程与后台任务**，其中长寿命对象持有资源——连接池、客户端、后台任务——
-  需要按依赖顺序启动与关闭。
-- **启动与关闭是对象自身的一部分。** 单元自带 `@start` / `@stop` 钩子；能并发的部分并发启动，
-  启动失败时回收已获取的资源，下次运行创建新根。用 `target` 选择[自定义阶段](lifecycle.md#custom-phases)。
-- **用带类型的属性代替查找。** 对类型检查器来说 `self.db` 就是 `Database`，不需要调用容器，
-  也不需要重复写注解。
-- **Web 应用中的请求级资源。** 将连接池放在应用图里，用 [`Inject`](extensions/injection.md)
-  为每个 HTTP 请求或 WebSocket 连接借用资源。使用 FastAPI 时，可配合下文的 `Depends`。
+## 应用边界的选择
 
-## 不适合的场景
+以下示例假定 `AccountRepository` 和 `ObjectStorage` 分别是访问账户数据和对象存储的单元。
+在线服务和审计导出都需要访问账户数据，只有导出需要对象存储。
 
-- **按任务重建整张图。** 一张图中每种单元只有一个实例。[执行上下文](context.md)可以嵌套，用于保存任务自己的值和资源。
-- **不能感知任何框架的领域类。** 单元要继承 `Canary`。dishka、dependency-injector 与 injector
-  则通过普通类的 `__init__` 注入。
-- **数量在运行时才确定的多个实例，或构造参数。** 单元一律无参构造、每个类型一个；所需的值在
-  `@init` 或 `@start` 中从依赖读取。数量固定的多个实例可以用子类表达——每个子类是独立的
-  单元，见[常见用法](patterns.md#several-instances-of-one-kind)——但"按配置起 N 个"做不到。
-- **同步程序。** `init()`、`start()` 与 `stop()` 是协程。钩子可以是同步的，但总要有人运行事件
-  循环。
-- **成熟度。** Canary 还年轻，只有一位维护者。其他库的社区更大，也有现成的各种 Web 框架集成；
-  Canary 自带的 Web 扩展包还是暂行的。
+```python
+from canary_framework import Canary, dep
 
-## 对比
 
-场景：`Config`，两个互不依赖、各需 0.1 秒获取的资源 `Database` 与 `Cache`，以及同时需要二者的
-`Service`。
+class AccountService(Canary):
+    accounts = dep(AccountRepository)
+
+
+class AuditExporter(Canary):
+    accounts = dep(AccountRepository)
+    storage = dep(ObjectStorage)
+
+
+class Application(Canary):
+    service = dep(AccountService)
+    exporter = dep(AuditExporter)
+```
+
+以 `Application` 为根时，两个服务[共享同一个存储库](dependency-injection.md#sharing)。
+存储库和对象存储没有相互依赖，可以并发启动。与此同时，对象存储也成为整个应用启动的必要条件。
+如果对象存储启动失败，框架会在向调用方报告错误前[回收已获取的资源](lifecycle.md#rollback)。
+
+如果在线服务需要在对象存储不可用时继续运行，可以将 `AccountService` 和 `AuditExporter`
+分别作为根，由各自的入口独立启动。这样可以隔离启动失败，代价是两个根各自拥有存储库及其连接池。
+部署时需要把两者的连接数都计入数据库的连接预算。
+
+## 编程模型的适用范围
+
+- **运行环境。** 生命周期由异步入口驱动。同步程序若只需管理局部资源，可以继续使用 `with`。
+- **对象构造。** 自动创建的[单元](canary.md)继承 `Canary`，由框架无参构造。已有领域模型可以作为普通 Python 对象保留。
+- **实例共享。** 同一个根按声明类型共享单元。每次执行独占的资源可以由 [`Context`](context.md) 管理。数量由配置决定的资源可以由[一个单元统一管理](patterns.md#dynamic)。
+- **兼容性。** 核心与各扩展的稳定性承诺不同，详见[版本与兼容性](versioning.md#extensions)。
+
+## 与 FastAPI 配合使用 {#fastapi}
+
+已有 FastAPI 应用可以继续使用 `Depends` 处理请求参数和请求级依赖，并在应用的 lifespan 中
+启动一个 Canary 根单元。多个接口和后台任务需要共享的服务可以由该根管理。
+如果进程还要统一管理端口和其他服务，也可以将 Canary 的 `Server` 作为根。
+[集成 FastAPI](fastapi.md) 给出了两种方式的完整配置。
+
+## 历史对比数据（Canary 1.2） {#comparison}
+
+测试使用一个配置单元 `Config`，两个互不依赖、各需 0.1 秒获取的资源 `Database` 和 `Cache`，以及同时依赖二者的 `Service`。
 
 这张表保留了 2026-10-13 在 Python 3.13 上对 Canary 1.2.0 的实测结果。
 [当时的对比脚本](https://github.com/CacaoCanary/Canary-Framework/blob/a2f27346b585ec1c47963654e108552d1fbaee93/benchmarks/comparison.py)记录了各库的版本和测试方法。
-新版内核已提供[执行上下文](context.md)。
+**表中的两项结论已经变化。** 2.x 提供[执行上下文](context.md)，关闭后再次运行需要[新建根实例](lifecycle.md#starting-again)。
 
 | | Canary 1.2.0 | dishka 1.10.1 | dependency-injector 4.49.1 | injector 0.24.0 | FastAPI `Depends` 0.141.1 |
 |---|---|---|---|---|---|
 | 装配方式 | 类上的 `dep()` 属性 | `Provider` 类 | 由 provider 组成的容器 | module 与 binder | handler 签名中的 `Depends(...)` |
-| 你的类 | 继承 `Canary` | 普通类 | 普通类 | 普通类，`__init__` 上加 `@inject` | 普通函数 |
+| 类型要求 | 继承 `Canary` | 普通类 | 普通类 | 普通类，`__init__` 上加 `@inject` | 普通函数 |
 | `mypy --strict` 推断的类型 | `svc.db` 为 `Database` | `get(Service)` 为 `Service` | `service()` 为 `Service`¹ | `get(Service)` 为 `Service` | 取自参数注解 |
 | 获取与释放 | `@start` / `@stop` 钩子 | 异步生成器工厂 | `Resource` provider | — | 生成器依赖 |
 | 两个互不依赖的资源 | **0.10 秒**，并发 | 0.20 秒，串行 | **0.10 秒**，并发 | — | 0.20 秒，每个请求 |
@@ -54,7 +78,7 @@ Canary 只做一件事：把与应用同寿命的对象连接起来，并运行�
 并且在 `--strict` 下，`await container.init_resources()` 会被报错，因为它的类型是
 `Awaitable[None] | None`。
 
-这张表说明了什么、没说明什么：
+### 数据的适用范围
 
 - **耗时**来自休眠 0.1 秒的资源。它只说明互不依赖的资源是否并发获取，不代表各库本身的快慢。
 - **启动中途失败。** 所有带生命周期的库最终都会释放已获取的资源，区别在于由谁触发：Canary
@@ -64,34 +88,3 @@ Canary 只做一件事：把与应用同寿命的对象连接起来，并运行�
 - **FastAPI `Depends`** 是请求级的：每个请求都会获取并释放两个资源。与应用同寿命的对象放在
   应用的 `lifespan` 中，需要自己编写。
 - **零依赖并非 Canary 独有。** dishka、dependency-injector 与 injector 同样不安装任何其他包。
-
-## Canary 与 FastAPI 配合
-
-二者分工不同，可以直接配合：Canary 管理与应用同寿命的对象，`Depends` 把每个请求的值交给
-handler。
-
-```python
-service = LibraryService()
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:          # 整张图启动，关闭时回收
-        yield
-
-
-app = FastAPI(lifespan=lifespan)
-
-
-def books() -> BookRepository:
-    return service.books         # 与应用同寿命的单元
-
-
-@app.get("/books/{book_id}")
-async def get_book(book_id: int, repo: Annotated[BookRepository, Depends(books)]):
-    ...
-```
-
-你也可以[用 Canary 的 `Server` 托管 FastAPI](extensions/server.md#external-app)。
-如果 FastAPI 已经在自己的 lifespan 中管理资源，请在 `Server` 类上设置 `lifespan="on"`，
-让原有的启动和关闭钩子继续执行。

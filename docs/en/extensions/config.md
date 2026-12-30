@@ -1,51 +1,66 @@
-# Configuration
+# Externalized Configuration
 
-`canary_framework.config` is one class: `Settings`, which is both a
-[pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)
-`BaseSettings` and a unit.
+`canary_framework.config.Settings` integrates a [Pydantic Settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)
+model into the dependency graph. `BaseSettings` reads configuration sources, converts values,
+and validates fields. Canary manages the creation and sharing of the instance. Services that
+declare the same settings type with `dep()` can access a common configuration object.
 
 ```bash
-pip install "canary-framework[config]"
+python -m pip install "canary-framework[config]"
 ```
 
-!!! note "Provisional API"
-    Extensions may change in a minor release until they are declared stable — see
-    [Versioning & Compatibility](../versioning.md#extensions).
+## Configuration Sources and Precedence
 
-## Usage
+The following example declares the size of a database connection pool as a positive integer.
+With `env_prefix="APP_"`, the `pool_size` field corresponds to the `APP_POOL_SIZE` environment
+variable. The `env_file=".env"` option specifies a file in the working directory. Of the
+sources used here, constructor arguments take precedence over environment variables, followed
+by values from the `.env` file and then field defaults.
 
-Set an environment variable to the string `12`. What type reaches the service at startup?
+To illustrate precedence, the example changes the environment within one process and creates
+a new root for each configuration. It can run in a directory without a `.env` file.
 
 <!-- verify -->
 ```python title="settings_demo.py"
 import asyncio
 import os
 
-from canary_framework import Canary, dep, start
-from canary_framework.config import Settings
+from pydantic import Field, ValidationError
 from pydantic_settings import SettingsConfigDict
 
+from canary_framework import Canary, dep, start
+from canary_framework.config import Settings
+from canary_framework.test import running
 
-class AppConfig(Settings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_")
 
-    dsn: str = "sqlite://"
-    pool_size: int = 5
+class PoolConfig(Settings):
+    model_config = SettingsConfigDict(env_prefix="APP_", env_file=".env")
+
+    pool_size: int = Field(default=10, ge=1)
 
 
 class Database(Canary):
-    config = dep(AppConfig)
+    config = dep(PoolConfig)
 
     @start
-    def show_size(self) -> None:
-        size = self.config.pool_size
-        print(size, type(size).__name__)
+    def announce(self):
+        pool_size = self.config.pool_size
+        print("size", pool_size, type(pool_size).__name__)
 
 
 async def main():
-    os.environ["APP_POOL_SIZE"] = "12"
+    os.environ["APP_POOL_SIZE"] = "0"
+    try:
+        async with Database():
+            pass
+    except ValidationError as exc:
+        print("invalid", exc.errors()[0]["loc"])
+
+    os.environ["APP_POOL_SIZE"] = "21"
     async with Database():
         pass
+    async with running(Database, {PoolConfig: PoolConfig(pool_size=7)}) as database:
+        assert database.config.pool_size == 7
 
 
 if __name__ == "__main__":
@@ -53,37 +68,33 @@ if __name__ == "__main__":
 ```
 
 ```text title="python settings_demo.py"
-12 int
+invalid ('pool_size',)
+size 21 int
+size 7 int
 ```
 
-Reading the environment and `.env`, and validating types, is all pydantic-settings — written
-exactly as its own docs describe. `Settings` adds one thing: it is a unit, so whoever needs it
-writes `dep(AppConfig)` and the whole graph shares one instance.
+The first run fails during construction of `PoolConfig`. The string `"0"` converts to an
+integer but fails the `ge=1` constraint. The `ValidationError` identifies the field.
+The graph has yet to enter the start phase, so `Database.announce()` never runs.
 
-Invalid configuration raises its validation error in the `init` phase, when this
-configuration unit is constructed — before any unit has run a `@start`.
+The second run uses `21` from the environment. The third supplies `PoolConfig(pool_size=7)`
+through [`running()`](test.md#running). The constructor argument takes precedence over the
+environment variable. A test can use this technique to configure a single scope while
+leaving the process environment intact.
 
-A class attribute such as `label = Key[str]()` can identify an [execution binding](../context.md).
-Settings skip it when reading environment variables or serializing the model.
+## When Settings Are Read
 
-## No-argument construction
+During initialization, Canary constructs a settings dependency without arguments. All
+required fields must have an available source. Field values are read at construction time.
+Changing the environment has no effect on an existing settings instance. In the preceding
+example, if the environment omits `APP_POOL_SIZE`, an entry of `APP_POOL_SIZE=12` in `.env`
+overrides the default value of `10`.
 
-The framework constructs every unit with no arguments, settings included: every field must be
-obtainable from a default or from the environment.
+## Dependencies and Lifecycle Callbacks
 
-## Different settings in a test
-
-```python
-from canary_framework.test import running
-
-async with running(Service, {AppConfig: AppConfig(dsn="sqlite://:memory:")}) as service:
-    ...
-```
-
-## Dependencies and hooks of its own
-
-`Settings` is an ordinary unit, so it can declare dependencies and hooks. A `dep()` inside the
-model is not taken for a field:
+A `Settings` unit can declare dependencies of its own. Neither `dep()` nor a `Key` used
+with an [execution context](../context.md) participates in field loading or serialization.
+The following example assumes that `SecretStore` can read credentials after initialization.
 
 ```python
 class AppConfig(Settings):
@@ -97,5 +108,6 @@ class AppConfig(Settings):
         self.password = self.secrets.read("db-password")
 ```
 
-An attribute assigned in a hook must be a declared field — that is pydantic's rule for models.
-Fields cannot be named `init` / `start` / `stop`; those are the unit's methods.
+Declare fields on the model before assigning them in a callback. The lifecycle method names
+`init`, `start`, and `stop` are reserved. The configuration module follows the
+[extension compatibility policy](../versioning.md#extensions).

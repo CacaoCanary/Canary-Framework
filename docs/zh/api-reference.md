@@ -1,71 +1,85 @@
 # API 参考
 
-核心的全部公开名字都从 `canary_framework` 导出，本页列的就是它们。扩展包的 API 在各自的页面：
+`canary_framework` 导出以下核心 API。本章按单元声明、作用域、生命周期阶段、执行上下文、日志和异常分类列出公开接口。
+有关扩展模块的 API，请参阅
 [测试](extensions/test.md)、[配置](extensions/config.md)、[Web 应用](extensions/app.md)、
 [Web 服务器](extensions/server.md)和 [HTTP 客户端](extensions/client.md)。
 
 ```python
 from canary_framework import (
     Canary, dep,                                  # 声明
-    Context, Key, REQUEST_ID,                     # 单次执行
-    Running, Entry, entry_of,                     # 持续工作
+    Scope, scope_of, deps_of,                     # 作用域和依赖
     init, start, stop, Phase,                     # 阶段
-    Scope, scope_of, deps_of,                     # 引擎
+    Running, Entry, entry_of,                     # 持续工作
+    Context, Key, REQUEST_ID,                     # 单次执行
     CanaryLog,
     CanaryError, DeclarationError, ConstructionError,
     CircularDependencyError, LifecycleError,      # 异常
 )
 ```
 
-## [日志](logging.md)
-
-`CanaryLog(logger, extra=None)` 接受标准库的 `logging.Logger` 和可选共享字段。
-调用时传入的 `extra` 可以覆盖同名字段。支持继承并覆写 `process`。
-
-## [执行上下文](context.md)
-
-| API | 语义 |
-|---|---|
-| `async with Context(unit, budget=None) as ctx` | 在已启动单元上登记一次执行。停机拒绝新执行，等待已有执行退出。省略单元时创建独立执行。 |
-| `Context.current()` | 最内层有效执行，或 `None`。 |
-| `ctx.child(owner=None, budget=None)` | 创建子执行，进入时才登记。可附加另一个已启动单元。 |
-| `ctx.deadline` | 只读的事件循环截止时间。预算以秒计，到期不会自动取消。 |
-| `ctx.remaining()` / `ctx.expired()` | 剩余秒数最低为零。无上限时截止时间和余量都是 `None`，到期检查返回 `False`。 |
-| `key = Key[T]()` | 按对象身份区分的类型化键。 |
-| `REQUEST_ID` | 关联同一次执行的共享 `Key[str]`。宿主可主动绑定，内核不会生成或发送标识。 |
-| `ctx.bind(key, value)` / `ctx.get(key)` | 本层写入，沿父链就近读取。缺失时返回 `None`。 |
-| `await ctx.enter(manager)` | 借用同步或异步上下文管理器的值。退出时同任务逆序释放。 |
-
-## 声明
+## 单元声明
 
 ### `class Canary`
 
-单元基类。继承它即为一个单元。
+所有[单元](canary.md)的基类。应用通过根实例调用以下方法，框架将相应的阶段应用于整个依赖图。
 
 | 成员 | 说明 |
 |---|---|
 | `async init()` | 编译整图并按依赖顺序完成初始化。 |
 | `async start()` | 逐层到达选定目标。须先初始化，失败时完成回收。 |
-| `async stop()` | 关闭准入，逆序释放，结束实例。重复调用幂等。 |
+| `async stop()` | 停止接受新的执行，等待在途工作结束，并按依赖顺序的逆序释放资源。该方法是幂等的。 |
 | `async __aenter__()` | 依次调用 `init()` 与 `start()`，失败时回收并原样抛出。返回自身。 |
-| `async __aexit__(...)` | 调用 `stop()`，不吞掉异常。 |
+| `async __aexit__(...)` | 调用 `stop()`，并继续传播上下文中的异常。 |
 
 子类可以覆盖这些方法并用 `super()` 组合。阶段钩子的名字不得与它们冲突。
 
 ### `dep(cls)`
 
-声明一条依赖，返回值标注为 `cls` 的实例类型。
+在单元上[声明依赖](dependency-injection.md)。`dep(cls)` 返回一个只读描述符，实例属性的静态类型为 `cls`。
 
 ```python
-class UserService(Canary):
-    database = dep(Database)
+class AccountRepository(Canary):
+    pass
+
+
+class AccountService(Canary):
+    repository = dep(AccountRepository)
 ```
 
 - 属性名由使用者决定，与被依赖的类名无关。
-- 依赖在 `@init` 之后可用；在 `__init__` 中读取抛 `LifecycleError`。
+- 在自己的 `@init` 中就可以读取依赖；在 `__init__` 中读取抛 `LifecycleError`。
 - `cls` 不是 `Canary` 子类时抛 `DeclarationError`，检查发生在类体求值时。
 
-## 阶段
+## `class Scope` {#scope}
+
+每个根单元有一个[作用域](dependency-injection.md#sharing)。以下属性和方法可以用于检查本次运行的状态。
+
+| 观察接口 | 说明 |
+|---|---|
+| `root` | 唯一有权驱动的根实例。 |
+| `instances`、`graph` | 只读实例表、按拓扑顺序排列的依赖图。 |
+| `ready` | 已到达最终目标，且尚未开始退出。 |
+| `closing` | 已请求停机，结束后仍为真。 |
+| `accepting(unit)` | 当前是否允许在该单元上进入 `Context`，包含本地持续工作的检查。 |
+| `phase_results()` | 迭代单元键、阶段名及观测快照，不返回异常对象。 |
+
+| 方法 | 说明 |
+|---|---|
+| `provide(cls, unit)` | 初始化前指定候选替身。仅当整张图校验通过后才取得所有权。不可达的键抛出 `DeclarationError`。 |
+| `resolve(cls)` | `cls` 的实际类型：登记过替身时为替身的类型，否则为 `cls`。 |
+| `key_of(unit)` | `unit` 在本作用域内登记的类型；替身为它所替换的类型。 |
+| `entered(phase)` | 返回以声明类型为键的实例映射，包含已进入且尚未退出 `phase` 的单元，包括只完成部分资源获取的单元。 |
+
+### `scope_of(unit)`
+
+返回单元所在的作用域。根单元在第一次取用时得到一个新作用域。
+
+### `deps_of(cls)`
+
+返回 `cls` 声明的依赖，基类在前、按定义顺序、按类型去重。
+
+## 生命周期阶段
 
 ### `init` / `start` / `stop`
 
@@ -108,35 +122,28 @@ class Database(Canary):
 等待不触发回收。离开时，内核将尚未由 `wait()` 报告的任务错误与离开钩子的错误一并抛出。
 [查看可运行的接收器示例](lifecycle.md#entry)。
 
-### `class Scope`
+## [执行上下文](context.md)
 
-| 观察接口 | 说明 |
+| API | 语义 |
 |---|---|
-| `root` | 唯一有权驱动的根实例。 |
-| `instances`、`graph` | 只读实例表、按拓扑顺序排列的依赖图。 |
-| `ready` | 已到达最终目标，且尚未开始退出。 |
-| `closing` | 已请求停机，结束后仍为真。 |
-| `accepting(unit)` | 当前是否允许在该单元上进入 `Context`，包含本地持续工作的检查。 |
-| `phase_results()` | 迭代单元键、阶段名及观测快照，不返回异常对象。 |
+| `async with Context(unit, budget=None) as ctx` | 在已启动单元上登记一次执行。停机拒绝新执行，等待已有执行退出。省略单元时创建独立执行。 |
+| `Context.current()` | 最内层有效执行，或 `None`。 |
+| `ctx.child(owner=None, budget=None)` | 创建子执行，进入时才登记。可附加另一个已启动单元。 |
+| `ctx.deadline` | 只读的事件循环截止时间。预算以秒计，到期不会自动取消。 |
+| `ctx.remaining()` / `ctx.expired()` | 剩余秒数最低为零。无上限时截止时间和余量都是 `None`，到期检查返回 `False`。 |
+| `key = Key[T]()` | 按对象身份区分的类型化键。 |
+| `REQUEST_ID` | 关联同一次执行的共享 `Key[str]`。宿主可主动绑定，内核不会生成或发送标识。 |
+| `ctx.bind(key, value)` / `ctx.get(key)` | 本层写入，沿父链就近读取。缺失时返回 `None`。 |
+| `await ctx.enter(manager)` | 借用同步或异步上下文管理器的值。退出时同任务逆序释放。 |
 
-| 方法 | 说明 |
-|---|---|
-| `provide(cls, unit)` | 初始化前指定候选替身。仅当整张图校验通过后才取得所有权。不可达的键抛出 `DeclarationError`。 |
-| `resolve(cls)` | `cls` 的实际类型：登记过替身时为替身的类型，否则为 `cls`。 |
-| `key_of(unit)` | `unit` 在本作用域内登记的类型；替身为它所替换的类型。 |
-| `entered(phase)` | 持有 `phase` 所获取东西的单元——已进入、尚未离开——以类型为键。 |
+## [日志](logging.md)
 
-### `scope_of(unit)`
-
-返回单元所在的作用域。根单元在第一次取用时得到一个新作用域。
-
-### `deps_of(cls)`
-
-返回 `cls` 声明的依赖，基类在前、按定义顺序、按类型去重。
+`CanaryLog(logger, extra=None)` 接受标准库的 `logging.Logger` 和可选共享字段。
+调用时传入的 `extra` 可以覆盖同名字段。支持继承并覆写 `process`。
 
 ## 异常
 
-全部继承 `CanaryError`，因此可用一次 `except CanaryError` 统一捕获。
+下表中的框架异常都继承 `CanaryError`。钩子抛出的业务异常会保留原类型，例如数据库驱动的 `ConnectionError` 需要单独处理。
 
 | 异常 | 何时抛出 |
 |---|---|
@@ -146,4 +153,4 @@ class Database(Canary):
 | `CircularDependencyError` | 依赖成环；在任何钩子运行之前抛出。携带 `cycle`，即走到环上的路径。 |
 | `LifecycleError` | 在生命周期之外使用单元：`__init__` 中读取依赖，或前驱阶段未完成。 |
 
-回收阶段的多个失败合并为标准库的 `ExceptionGroup`，不是 `CanaryError` 的子类。
+正常停机时，即使只有一个退出钩子抛出普通异常，`stop()` 也会在清理完成后抛出 `ExceptionGroup`。启动失败和业务异常的处理方式见[错误如何传给调用方](lifecycle.md#errors)。

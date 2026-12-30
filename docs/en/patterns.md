@@ -1,44 +1,19 @@
-# Patterns
+# Application Lifecycle Management
 
-Common tasks, written with nothing but `Canary`, `dep()` and phases.
+The host determines when an application starts and stops. Units declare their resource requirements and lifecycle callbacks.
+A standalone application's host is typically the entry point that calls `asyncio.run()`. A web server can signal startup and shutdown
+through the ASGI lifespan protocol.
 
-## Test doubles
+## Host Integration {#hosting}
 
-Subclass the unit you replace, and provide the instance to the scope before the lifecycle
-begins. Every `dep(Database)` in the graph then returns the double:
+A host that supports asynchronous context managers can enter a root unit for the lifetime of the application and make the resulting
+instance available to request handlers. Construct a fresh root for each application run. See [FastAPI Integration](fastapi.md#lifespan).
 
-```python
-import pytest
+For a host with separate callbacks, await `root.init()` followed by `root.start()` at startup and `root.stop()` at shutdown.
+Use [`Context`](context.md) to register work that should complete before shutdown. Both integration models support
+[rollback on startup failure](lifecycle.md#rollback).
 
-from canary_framework import scope_of
-
-
-class FakeDatabase(Database):
-    @start
-    async def connect(self) -> None:
-        self.rows: list[dict] = []
-
-    @stop
-    async def close(self) -> None: ...
-
-
-@pytest.fixture
-async def service():
-    service = UserService()
-    scope_of(service).provide(Database, FakeDatabase())
-    async with service:
-        yield service
-
-
-async def test_register(service: UserService) -> None:
-    await service.register("ada")
-    assert service.database.rows == [{"name": "ada"}]
-```
-
-The double runs its own hooks and enters the dependencies its own class declares. See
-[Units › Substitutes](canary.md#substitutes) for the rules.
-
-## Choosing an implementation from configuration
+## Selecting an Implementation Through Configuration
 
 A unit decides for itself what it connects to. Read the configuration from a dependency and
 pick the implementation in `@start`:
@@ -80,7 +55,15 @@ Everything else depends on `Database` and never learns which backend is behind i
 Construct the backends inside the hook rather than declaring each one with `dep()`:
 dependencies are static, so every declared unit is brought up whether it is used or not.
 
-## Several instances of one kind
+### Selecting an Implementation in Tests {#test-doubles}
+
+When the test already knows which implementation to use, it can register an instance
+with `Scope.provide()` before initialization. This lets Canary use the declarations on the
+replacement type when resolving the graph. In the preceding example, the choice of
+driver occurs in `@start`, after the graph has been resolved. See
+[Substituting Dependencies](extensions/test.md#clock) for an example of a test-local scope.
+
+## Multiple Instances of a Common Base Class {#several-instances-of-one-kind}
 
 A graph has one instance per **type**, and a subclass is another type. When you need a fixed
 few instances of the same kind, write a subclass for each:
@@ -115,23 +98,77 @@ class ReportService(Canary):
 `Database` and `Replica` are two units: one instance each, each running the hooks it inherits,
 each reclaimed on its own.
 
-A number known only at run time — "start N of them from configuration" — cannot be written
-this way, because dependencies are declared on the class. Have one unit create and hold them in
-its own `@start` instead.
+### A Variable Number of Resources {#dynamic}
 
-## Hooks that fail halfway
+When configuration determines the number of connection pools at runtime, a unit can manage them with `AsyncExitStack` from the standard library.
+This example represents each pool by a region name and simulates a failure while opening the third pool.
 
-If `@start` fails halfway, independent branches finish their current stage before cleanup starts.
-The failed unit runs `@stop` before its dependencies do. Write `@stop` to release only what was actually acquired — above,
-`pool` defaults to `None` for exactly this reason.
+<!-- verify -->
+```python title="pools.py"
+import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
 
-## Blocking work in hooks
+from canary_framework import Canary, start, stop
+
+
+@asynccontextmanager
+async def open_pool(name):
+    if name == "west":
+        raise ConnectionError(name)
+    print("open", name)
+    try:
+        yield name
+    finally:
+        print("close", name)
+
+
+class Pools(Canary):
+    def __init__(self):
+        self.stack = AsyncExitStack()
+        self.pools = {}
+
+    @start
+    async def connect(self):
+        for name in ("north", "south", "west"):
+            self.pools[name] = await self.stack.enter_async_context(open_pool(name))
+
+    @stop
+    async def close(self):
+        await self.stack.aclose()
+
+
+async def main():
+    try:
+        async with Pools():
+            print("ready")
+    except ConnectionError as exc:
+        print("failed", exc)
+
+
+asyncio.run(main())
+```
+
+```text title="python pools.py"
+open north
+open south
+close south
+close north
+failed west
+```
+
+Since the startup callback of `Pools` has begun, `@stop` invokes `aclose()`.
+The stack holds the two successfully entered managers and releases them in reverse acquisition order.
+A manager that fails during entry is responsible for cleaning up resources it has yet to transfer to the stack.
+
+## Blocking Operations in Callbacks {#blocking-work-in-hooks}
 
 Synchronous hooks run on the event loop. A slow one holds up every unit entering alongside it,
 not just its dependents. Move blocking calls to a thread:
 
 ```python
 class Index(Canary):
+    corpus = dep(Corpus)
+
     @init
     async def build(self) -> None:
         self.index = await asyncio.to_thread(build_index, self.corpus.path)
@@ -139,7 +176,7 @@ class Index(Canary):
 
 Quick synchronous hooks — reading a setting, building a small object — are fine as they are.
 
-## Bounding shutdown
+## Shutdown Timeouts {#shutdown-timeout}
 
 `stop()` waits for every `@stop` — dependents first, independent units concurrently — and for
 any `start()` still in flight. To give shutdown a deadline, wrap it in `asyncio.timeout`:
@@ -154,12 +191,10 @@ except TimeoutError:
 
 A deadline on the shutdown initiator interrupts active exit hooks. Cleanup continues. Calling `stop()` again joins the same cleanup.
 
-## Shutting down in two steps {#two-step-shutdown}
+## Phased Shutdown {#two-step-shutdown}
 
-A daemon rarely stops in one step: it first stops taking new work and finishes what is in
-flight, and only then gives its resources back. `@stop` expresses the second half. The first
-is a pair of phases of your own, left unit-first — the root closes the gate, then the units
-below it drain:
+Some applications must stop accepting jobs, wait for submitted work to finish, and then release the underlying resources.
+A `serving` phase following `start` can use a corresponding `drain` phase to stop admission and await outstanding jobs.
 
 <!-- verify -->
 ```python title="shutdown.py"
@@ -223,57 +258,19 @@ worker drained
 worker stopped
 ```
 
-`Host` declares only a dependency. The engine reads `Daemon`'s `serving` target and waits for all
-`start` hooks before taking jobs. On exit `Daemon.refuse` closes the gate before `Worker.finish` drains.
-Resources acquired in `start` remain available until every `drain` completes. Running `Daemon()`
-directly gives the same order. A long-lived service should also remove completed jobs, handle errors and bound the wait.
+The `target=serving` declaration on `Daemon` applies even when `Host` drives the graph. Canary enters `serving` after every unit has completed `start`.
+On exit, `Daemon.refuse()` stops accepting jobs before `Worker.finish()` waits for submitted tasks.
+Resources acquired during `start` remain available until `drain` completes. A long-running service should also remove completed tasks and handle failures and timeouts.
 
-## Hosting
+## Startup Retries {#retry}
 
-The framework knows nothing about shells. Hosts that take an async context manager:
-
-```python
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    async with UserService() as service:
-        app.state.service = service
-        yield
-
-
-app = FastAPI(lifespan=lifespan)
-```
-
-Hosts that take start and stop callbacks get the unit's methods:
-
-```python
-service = UserService()
-scheduler.on_startup(service.init, service.start)
-scheduler.on_shutdown(service.stop)
-```
-
-Scripts and CLIs:
-
-```python
-async def main() -> None:
-    async with UserService() as service:
-        await service.run_once()
-
-
-asyncio.run(main())
-```
-
-## Starting a fresh graph
-
-A failed instance is finished. To retry startup only, keep business operations outside the retry loop.
+If the application permits retries for transient connection failures, create a fresh root for each attempt.
+In this example, `Service` represents the application entry point and `serve()` its request loop.
+Keeping the loop outside the retry logic prevents a business exception from repeating committed operations.
 
 ```python
 for attempt in range(3):
-    service = UserService()
+    service = Service()
     try:
         await service.init()
         await service.start()

@@ -3,7 +3,7 @@
 Upgrading from 2.0 preserves public imports and lifecycle behaviour.
 If you use 1.x, start with the [2.0 migration guide](whats-new.md).
 
-## Follow a request with Python logging
+## Python Logging Integration
 
 Configure Python logging at your application entry point and enable INFO for Canary.
 
@@ -21,8 +21,8 @@ requests and WebSocket connections. Access records use route templates. With
 Keep using `logging.getLogger(__name__)` in business code. Subclass [CanaryLog](logging.md)
 to add shared fields or domain methods. The core still depends only on the standard library.
 
-## Find the right file
+## Application and Framework Modules
 
-The [project layout guide](quickstart.md#layout) follows an order through an entry point,
-a router, a business unit and an outbound client. The [architecture guide](architecture.md)
+The [project layout guide](quickstart.md#layout) follows a library loan through an entry point,
+a router, a business unit and a database. The [architecture guide](architecture.md)
 maps the reorganized core and ASGI application for extension authors.

@@ -1,48 +1,57 @@
 # Testing
 
-`canary_framework.test` is two test helpers. It depends on the core only — nothing extra to
-install — and is not tied to any test framework. The `canary-framework[test]` extra installs
-pytest, pytest-asyncio, pytest-cov and Hypothesis.
+The `canary_framework.test` module provides two functions for testing units. `running()`
+starts a root in an isolated scope and lets a test supply dependencies before initialization.
+`unit()` looks up an instance by its declared type. Both functions ship with the core and
+work with any asynchronous test environment.
 
-```python
-from canary_framework.test import running, unit
-```
+## Substituting Dependencies {#clock}
 
-!!! note "Provisional API"
-    Extensions may change in a minor release until they are declared stable — see
-    [Versioning & Compatibility](../versioning.md#extensions).
-
-## Replace the clock {#clock}
-
-A job tied to the system clock is hard to reproduce. Supply a fixed clock and check that the test and the job see the same instance.
+Consider a subscription that remains valid through its last day. A test of this boundary
+needs to invoke the service at two known points in time. If the date is a function argument,
+the test can pass each date directly. If several units obtain the date from a clock, the
+test can supply one controllable clock for the entire graph.
 
 <!-- verify -->
 ```python title="fake_clock.py"
 import asyncio
+from datetime import date, timedelta
 
 from canary_framework import Canary, dep
 from canary_framework.test import running, unit
 
 
 class Clock(Canary):
-    def now(self):
-        raise NotImplementedError
+    def today(self) -> date:
+        return date.today()
 
 
 class ManualClock(Clock):
-    def now(self):
-        return 30
+    def __init__(self, day: date):
+        self.day = day
+
+    def today(self) -> date:
+        return self.day
+
+    def advance(self, days: int):
+        self.day += timedelta(days=days)
 
 
-class Job(Canary):
+class SubscriptionService(Canary):
     clock = dep(Clock)
+
+    def expired(self, valid_until: date) -> bool:
+        return self.clock.today() > valid_until
 
 
 async def main():
-    clock = ManualClock()
-    async with running(Job, {Clock: clock}) as job:
-        print("time =", job.clock.now())
-        print("same instance:", unit(job, Clock) is clock)
+    valid_until = date(2026, 2, 3)
+    clock = ManualClock(valid_until)
+    async with running(SubscriptionService, {Clock: clock}) as subscriptions:
+        assert unit(subscriptions, Clock) is clock
+        print("last valid day:", subscriptions.expired(valid_until))
+        clock.advance(1)
+        print("next day:", subscriptions.expired(valid_until))
 
 
 if __name__ == "__main__":
@@ -50,48 +59,63 @@ if __name__ == "__main__":
 ```
 
 ```text title="python fake_clock.py"
-time = 30
-same instance: True
+last valid day: False
+next day: True
 ```
 
-## `running`: start a graph on test doubles
+`SubscriptionService` declares a dependency on `Clock`. The test passes a constructed
+`ManualClock` to `running()`, which registers the instance with
+[`scope_of(root).provide()`](../canary.md#substitutes) before startup. After the test
+advances the clock, the service reads the new date through the same attribute. The system
+clock and clocks in other scopes are unaffected.
 
-```python
-async def test_alerts_fire_after_the_window() -> None:
-    clock = ManualClock()
-    async with running(TelemetryDaemon, {Clock: clock}) as daemon:
-        clock.advance(30)
-        ...
+## Managing the Lifecycle in pytest {#running}
+
+`running()` accepts a root **type** and an optional mapping of substitutions. The root
+is ready on entry to the asynchronous context. Normal shutdown runs on exit, including
+when an assertion fails. The following test uses the types defined in the preceding example.
+
+```python title="test_expiration.py"
+from datetime import date
+
+import pytest
+
+from canary_framework.test import running
+from fake_clock import Clock, ManualClock, SubscriptionService
+
+
+@pytest.mark.asyncio
+async def test_expiration_boundary():
+    valid_until = date(2026, 2, 3)
+    clock = ManualClock(valid_until)
+    async with running(SubscriptionService, {Clock: clock}) as subscriptions:
+        assert not subscriptions.expired(valid_until)
+        clock.advance(1)
+        assert subscriptions.expired(valid_until)
 ```
 
-It constructs a fresh root, registers the doubles in its scope, starts the whole graph and
-reclaims it on exit. Every call is a new graph; tests share no instances.
+Save both files in the same directory, install `canary-framework[test]`, and run
+`python -m pytest -q test_expiration.py`.
 
-Doubles are registered with [`Scope.provide`](../patterns.md#test-doubles), so:
+Each test creates a new root and clock. A supplied instance can have required constructor
+arguments. Canary still resolves its dependencies and lifecycle callbacks. When substituting
+a subclass for a client, check whether inherited callbacks still open external connections.
 
-- the replaced unit is **never constructed**, and nothing starts on its behalf;
-- the double takes part in the lifecycle as its own type: it runs its own hooks and enters the
-  dependencies it declares;
-- a double must be an instance of the type it replaces, or `TypeError` is raised before any
-  unit starts.
+## Looking Up a Unit by Type {#lookup}
 
-Inside `running(Worker)`, use `async with Context(worker) as job` to start [one execution](../context.md).
-Several jobs can use the same test graph concurrently with separate bindings and resources.
+The first argument to `unit(root, Clock)` can be any unit in the current graph. The second
+argument is the declared type. For example, `unit(root, Clock)` returns the registered
+`ManualClock` instance. A lookup by `ManualClock` uses a different key and raises `LookupError`
+in this example.
 
-## `unit`: reach a unit by its type
+| Exception | Common cause |
+| --- | --- |
+| `TypeError` | The instance is incompatible with the declared type. |
+| `DeclarationError` | The graph has no matching declaration. Replacing a parent may remove a transitive dependency. |
+| `LifecycleError` | The instance already belongs to another run or the root is initialized. |
+| `LookupError` | The key is incorrect or the instance has yet to be created. Before initialization, only the root is present. |
 
-```python
-async with running(TelemetryDaemon) as daemon:
-    store = unit(daemon, MetricStore)
-```
-
-Everyday code reads a dependency from the unit that declares it (`daemon.collector.store`).
-Tests often need a unit they never declared a dependency on — that is what `unit` is for. The
-first argument can be any unit of the graph.
-
-All it does is return a unit of a graph by its type, so it is not limited to tests: it is also
-how another web framework's endpoints reach a unit; see [Web server](server.md).
-
-Before initialization, `unit(root, T)` can find only the root. Looking up a candidate double
-raises `LookupError`. A replacement key missing from the final plan causes `running` to
-raise `DeclarationError` before any hook runs.
+Concurrent tests can create a separate [`Context`](../context.md) for each operation
+within a single `running()` block. [Integrating FastAPI](../fastapi.md#server) illustrates
+the use of `unit()` in an adapter. The helpers follow the
+[extension compatibility policy](../versioning.md#extensions).

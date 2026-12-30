@@ -1,13 +1,16 @@
 # 可观测性
 
-`Monitor` 是一个单元。让业务应用和管理服务器都依赖它，两边就能共用请求指标和同一张依赖图。
-它随 `canary-framework[app]` 提供。下面用到 [Server](server.md)，可以安装 `canary-framework[web]`。
+[访问日志](../logging.md)记录 HTTP 请求和 WebSocket 连接的处理结果。需要以编程方式处理完成事件、
+聚合指标或公开健康检查时，可以使用 `Monitor`。业务应用和管理服务器通过 `dep()` 引用同一个
+`Monitor` 单元，因此它们可以使用同一份指标和依赖图状态。
 
-只想看请求结果时，打开[访问日志](../logging.md)即可。需要请求标识、指标或探针时再引入 `Monitor`。
+`Monitor` 随 `canary-framework[app]` 提供。如果还需要 [`Server`](server.md)，可以安装 `canary-framework[web]`。
 
-## 一次请求留下什么？ {#request-event}
+## 请求完成事件 {#request-event}
 
-先看完成事件。连发两次请求，换掉图书编号，为每次请求传入一个可辨认的 ID。运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+请求标识用于关联一次请求产生的记录，路由模板用于将不同请求归入同一类操作。
+以下应用为两个不同的图书编号处理查询，并通过 `observe()` 注册完成事件的接收函数。
+示例使用 `httpx` 在进程内发送请求。
 
 <!-- verify -->
 ```python title="watch_request.py"
@@ -54,11 +57,11 @@ book-8 GET /books/{book_id} 200 ok
 ```
 
 用 `request_id` 找这一次请求的日志，用 `route` 统计同一接口的请求。
-如果把图书编号也作为指标标签，每借阅一本新书就可能多出一条时间序列。
+如果把图书编号也作为指标标签，每个新编号都可能产生一条新的时间序列。
 这里两条事件共用 `/books/{book_id}`，图书数量增长时，路由标签的数量保持不变。
 示例把事件放在列表里方便打印，常驻服务应把事件交给有容量限制的队列或日志系统。
 
-## 分开业务端口与管理端口
+## 独立的管理端口
 
 `wrap` 负责观察请求。要开放探针和指标，显式把 `management()` 交给另一个 ASGI 服务器。
 下面的应用只在 `127.0.0.1:9090` 开放管理接口，业务端口为 `8000`。

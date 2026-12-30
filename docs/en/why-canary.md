@@ -1,52 +1,77 @@
-# Why Canary
+# Framework Selection and Comparison
 
-Canary does one thing: it wires application-lifetime objects together and runs their startup
-and shutdown. This page says where that fits, where it does not, and how it compares with other
-Python libraries.
+Dependency injection separates the construction of collaborating objects from their use.
+In a program with one entry point and a fixed sequence of resource acquisitions, constructing
+objects in the entry function and using Python context managers often expresses the lifetime
+of each resource directly.
 
-## Where Canary fits
+When multiple services share resources or run in different combinations, the entry function
+also needs to account for transitive dependencies, initialization order, and cleanup after
+partial failure. In Canary, each unit declares its direct dependencies. The choice of root
+determines which instances participate in a run and how their lifecycles are coordinated.
 
-- **Async services, daemons and workers** whose long-lived objects hold resources — connection
-  pools, clients, background tasks — and must come up and go down in dependency order.
-- **Startup and shutdown as part of the object.** A unit carries its `@start` / `@stop` hooks; the
-  graph comes up concurrently where it can, rolls back what it acquired when startup fails, and
-  uses a fresh root for each run. Use `target` to select [custom phases](lifecycle.md#custom-phases).
-- **Typed attributes instead of lookups.** `self.db` is a `Database` to the type checker, with no
-  container call and no annotation to repeat.
-- **Per-request resources in web applications.** Keep the shared pool in the application
-  graph and use [`Inject`](extensions/injection.md) to borrow a connection for one HTTP request
-  or WebSocket connection. With FastAPI, use `Depends` as shown below.
+## Choosing the Application Boundary
 
-## Where it does not
+In the following example, `AccountRepository` and `ObjectStorage` represent units for
+account data and object storage. The online service and the audit export both require
+access to account data. Only the export requires object storage.
 
-- **Rebuilding units per job.** Each graph keeps one instance per type. Nested
-  [execution contexts](context.md) hold job-specific values and borrowed resources.
-- **Domain classes that must not know about a framework.** Units subclass `Canary`. dishka,
-  dependency-injector and injector wire plain classes through their `__init__` instead.
-- **A number of instances known only at run time, or constructor arguments.** Units are
-  constructed with no arguments, one per type; values come from dependencies in `@init` or
-  `@start`. A fixed number of instances can be written as subclasses — each subclass is a unit
-  of its own, see [Patterns](patterns.md#several-instances-of-one-kind) — but "start N of them
-  from configuration" cannot.
-- **Synchronous programs.** `init()`, `start()` and `stop()` are coroutines. Hooks may be
-  synchronous, but something has to run an event loop.
-- **Maturity.** Canary is young and has one maintainer. The others have larger communities and
-  ready-made integrations for many web frameworks; Canary's own web extensions are still
-  provisional.
+```python
+from canary_framework import Canary, dep
 
-## Comparison
+
+class AccountService(Canary):
+    accounts = dep(AccountRepository)
+
+
+class AuditExporter(Canary):
+    accounts = dep(AccountRepository)
+    storage = dep(ObjectStorage)
+
+
+class Application(Canary):
+    service = dep(AccountService)
+    exporter = dep(AuditExporter)
+```
+
+With `Application` as the root, both services [share a repository](dependency-injection.md#sharing).
+The repository and object storage can start concurrently, as neither depends on the other.
+Object storage is now a prerequisite for the entire application. If it fails to start, the
+framework [releases acquired resources](lifecycle.md#rollback) before reporting the failure.
+
+If the online service must remain available during an object storage outage, separate entry
+points can start `AccountService` and `AuditExporter` as independent roots. This isolates
+startup failures. Each root then has its own repository and pool, so the database connection
+budget must accommodate both pools.
+
+## Programming Model Considerations
+
+- **Runtime.** An asynchronous entry point drives the lifecycle. Synchronous programs that manage local resources can continue to use `with`.
+- **Construction.** Automatically constructed [units](canary.md) extend `Canary` and accept no required constructor arguments. Existing domain models can remain ordinary Python objects.
+- **Sharing.** A root shares units by declared type. [`Context`](context.md) can manage per-execution resources. A [single unit](patterns.md#dynamic) can manage a collection whose size depends on configuration.
+- **Compatibility.** See [Versioning and Compatibility](versioning.md#extensions) for the separate stability guarantees of the core and extensions.
+
+## Integration with FastAPI {#fastapi}
+
+An existing FastAPI application can keep using `Depends` for request parameters and
+request-scoped dependencies and start a Canary root in its lifespan callback. The root
+can manage services shared by endpoints and background tasks. A process that coordinates
+the listening port with other services can use Canary's `Server` as its root instead.
+[Integrating FastAPI](fastapi.md) shows both configurations.
+
+## Historical Comparison (Canary 1.2) {#comparison}
 
 The scenario: `Config`, two independent resources `Database` and `Cache` that each take 0.1 s to
 acquire, and a `Service` that needs both.
 
 The table reports measurements from 2026-10-13 with Canary 1.2.0 and Python 3.13.
 The [original comparison script](https://github.com/CacaoCanary/Canary-Framework/blob/a2f27346b585ec1c47963654e108552d1fbaee93/benchmarks/comparison.py) records the library versions and methodology.
-The current core supports [execution contexts](context.md).
+**Two results have changed.** Canary 2.x supports [execution contexts](context.md) and requires [a fresh root](lifecycle.md#starting-again) after shutdown.
 
 | | Canary 1.2.0 | dishka 1.10.1 | dependency-injector 4.49.1 | injector 0.24.0 | FastAPI `Depends` 0.141.1 |
 |---|---|---|---|---|---|
 | Wiring | `dep()` attributes on the class | `Provider` classes | a container of providers | modules and binders | `Depends(...)` in handler signatures |
-| Your classes | subclass `Canary` | plain classes | plain classes | plain classes, `@inject` on `__init__` | plain functions |
+| Type requirements | subclass `Canary` | plain classes | plain classes | plain classes, `@inject` on `__init__` | plain functions |
 | Type from `mypy --strict` | `svc.db` is `Database` | `get(Service)` is `Service` | `service()` is `Service`¹ | `get(Service)` is `Service` | from the parameter annotation |
 | Acquire and release | `@start` / `@stop` hooks | async generator factories | `Resource` providers | — | generator dependencies |
 | Two independent resources | **0.10 s**, concurrent | 0.20 s, sequential | **0.10 s**, concurrent | — | 0.20 s, per request |
@@ -75,34 +100,3 @@ What the table does and does not say:
   write yourself.
 - **Zero dependencies is not unique to Canary.** dishka, dependency-injector and injector install
   nothing else either.
-
-## Canary with FastAPI
-
-The two do different jobs and combine without friction: Canary owns what lives as long as the
-application, and `Depends` hands per-request values to handlers.
-
-```python
-service = LibraryService()
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:          # the whole graph comes up, and is reclaimed on shutdown
-        yield
-
-
-app = FastAPI(lifespan=lifespan)
-
-
-def books() -> BookRepository:
-    return service.books         # an application-lifetime unit
-
-
-@app.get("/books/{book_id}")
-async def get_book(book_id: int, repo: Annotated[BookRepository, Depends(books)]):
-    ...
-```
-
-You can also [serve FastAPI with a Canary `Server`](extensions/server.md#external-app).
-If FastAPI already manages resources in its own lifespan, set `lifespan="on"` on the
-`Server` class so those startup and shutdown hooks run.

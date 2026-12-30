@@ -1,184 +1,139 @@
-# Units
+# Unit Definitions
 
-A unit is a plain class that subclasses `Canary`. `Canary` does two things: it puts the class
-into the dependency graph (so others may `dep()` it), and it gives the class four lifecycle
-actions.
+A unit is a Python object whose dependencies and lifecycle are managed by Canary. Its class definition provides the information
+that the framework needs to manage the object. The `Canary` base class defines the interface for starting and stopping an application.
+`dep()` identifies collaborators, and phase decorators designate lifecycle callbacks.
 
-Run the same class twice. Why does each count start at one? Look at where the root is constructed.
+A unit can contain business methods and lifecycle callbacks, or it can simply declare dependencies.
+Only objects that participate in these mechanisms need to extend `Canary`. For example, a repository can be a unit,
+while the accounts it returns are typically ordinary Python objects.
+
+## Defining a Unit
+
+The following example defines a data source and its configuration. To illustrate initialization order, the example
+sets the capacity of a pool and omits the code that creates the pool.
+
+```python
+from canary_framework import Canary, dep, init
+
+
+class DataSourceConfig(Canary):
+    pool_size = 10
+
+    @init
+    def validate(self) -> None:
+        if self.pool_size < 1:
+            raise ValueError("pool_size must be positive")
+
+
+class DataSource(Canary):
+    config = dep(DataSourceConfig)
+
+    @init
+    def configure(self) -> None:
+        self.capacity = self.config.pool_size
+```
+
+`DataSource` obtains a `DataSourceConfig` instance through its `config` attribute.
+Since `DataSource` depends on `DataSourceConfig`, Canary invokes `validate()` before `configure()`.
+The dependency declaration determines the order. Renaming either method has no effect on that order.
+
+## Unit Instantiation {#construction}
+
+Application code constructs the root unit. When Canary creates a dependency, it calls the constructor without arguments.
+A required constructor argument results in a `ConstructionError` during initialization.
+Exceptions raised within the constructor retain their original types.
+
+The constructor is an appropriate place to initialize state local to the instance. For example, create mutable collections
+in the constructor if each instance needs a separate collection. A list created in the class body belongs to the class
+and can be shared by instances in different scopes.
+
+When Python invokes `__init__()`, the instance cannot yet resolve its dependency attributes. Accessing `self.config` in the
+constructor raises a `LifecycleError`. Use an `@init` method for initialization that requires other units.
+Acquire resources that require cleanup in an `@start` method. See [Lifecycle](lifecycle.md#entering) for the distinction between these phases.
+
+## Root Units and Dependencies {#stop-is-a-unit-action}
+
+The way an application starts determines which unit is the root. The same class can serve as an entry point or as a dependency.
+For example, `async with DataSource()` makes the data source the root. Starting a repository that depends on the data source makes the repository the root.
+
+Only the root can drive the lifecycle of its graph. Calling `init()`, `start()`, or `stop()` on a dependency, or entering its asynchronous context,
+raises a `LifecycleError`. This restriction allows all repositories sharing a data source to complete their work before it closes.
+Components that require independent lifecycles can run as separate roots. This choice also affects [instance sharing](dependency-injection.md#sharing).
+
+## Supplying an Existing Instance {#substitutes}
+
+An application can supply an instance for a particular dependency type before initialization.
+The following code specifies a pool capacity for one run and retains the validation defined in `DataSourceConfig`.
+
+```python
+from canary_framework import scope_of
+
+
+async def configure_data_source() -> int:
+    source = DataSource()
+    config = DataSourceConfig()
+    config.pool_size = 2
+    scope_of(source).provide(DataSourceConfig, config)
+    async with source:
+        return source.capacity
+```
+
+The first argument to `provide()` is the declared dependency type. The second must be an instance of that type or a subclass.
+In this example, every `dep(DataSourceConfig)` receives the same configuration. `configure_data_source()` returns `2`.
+
+Calling `scope_of()` on an unowned object establishes it as a root. Obtain the scope from the root and supply the replacement to that scope.
+Registration checks the type and ownership of the instance. During initialization, Canary validates the graph using the replacement definitions
+and takes ownership only after confirming that all replacements are reachable. See [Replacing Dependencies](dependency-injection.md#replace).
+
+## Lifecycle Methods and Callbacks {#hooks}
+
+The `init()`, `start()`, and `stop()` methods of `Canary` are entry points for the host.
+Phase decorators designate methods that the framework invokes on individual units.
+The distinction is particularly important when a unit is used as a dependency.
 
 <!-- verify -->
-```python title="counter.py"
+```python title="traced.py"
 import asyncio
 
-from canary_framework import Canary, init, start, stop
+from canary_framework import Canary, dep, start as on_start
 
 
-class Counter(Canary):
-    @init
-    def prepare(self):
-        self.runs = 0
-        print("init")
+class DataSource(Canary):
+    async def start(self) -> None:
+        print("DataSource.start()")
+        await super().start()
 
-    @start
-    def begin(self):
-        self.runs += 1
-        print("start", self.runs)
-
-    @stop
-    def finish(self):
-        print("stop", self.runs)
+    @on_start
+    def connect(self) -> None:
+        print("DataSource.connect()")
 
 
-async def main():
-    for _ in range(2):
-        async with Counter():
-            pass
+class AccountRepository(Canary):
+    source = dep(DataSource)
+
+
+async def main() -> None:
+    async with DataSource():
+        pass
+    async with AccountRepository():
+        pass
 
 
 asyncio.run(main())
 ```
 
-```text title="python counter.py"
-init
-start 1
-stop 1
-init
-start 1
-stop 1
+```text title="python traced.py"
+DataSource.start()
+DataSource.connect()
+DataSource.connect()
 ```
 
-Each new root owns its own [scope](dependency-injection.md#sharing). Move `Counter()` outside the loop and the second entry raises `LifecycleError`.
+The first block starts `DataSource` as the root. The asynchronous context manager calls the overridden `start()` method,
+which delegates to `super().start()`. The second block starts `AccountRepository` as the root.
+In both cases, the framework invokes the `connect()` callback on the data source. Only the first block invokes the data source's `start()` method.
 
-## The four actions
-
-| Action | What it does |
-|---|---|
-| `Unit()` | Construct with no arguments. No hooks run; dependencies are not available yet. |
-| `await unit.init()` | Enter the `init` phase, dependencies first. |
-| `await unit.start()` | Advance the initialized graph to its target. |
-| `await unit.stop()` | Close admission permanently, wait for work in flight and release the graph. |
-
-`async with unit` is the convenience form: entering calls `init()` then `start()`, leaving
-calls `stop()`. All three go through this class's own methods, so a subclass's overrides apply
-on that path too.
-
-## Construction takes no arguments
-
-Units are always constructed by the framework with no arguments, so `__init__` may not have
-required parameters:
-
-```python
-class Database(Canary):
-    def __init__(self, dsn: str) -> None:   # not allowed
-        self.dsn = dsn
-```
-
-```
-ConstructionError: cannot construct Database: missing a required argument: 'dsn'.
-Units are always constructed with no arguments. Declare what it needs with dep(...)
-and read the values from those dependencies in @init or @start.
-```
-
-Turn the constructor argument into a dependency and read the value in a hook:
-
-```python
-import sqlite3
-
-from canary_framework import Canary, dep, start, stop
-
-
-class Config(Canary):
-    dsn = ":memory:"
-
-
-class Database(Canary):
-    config = dep(Config)
-    conn = None
-
-    @start
-    def connect(self) -> None:
-        self.conn = sqlite3.connect(self.config.dsn)
-
-    @stop
-    def close(self) -> None:
-        if self.conn is not None:
-            self.conn.close()
-            self.conn = None
-```
-
-The constraint is deliberate: `@start` has a matching `@stop`, while construction has no
-matching destructor. Deferring anything that needs the outside world to a lifecycle hook puts
-every such action into a phase that is reclaimed when the unit stops.
-
-## Any unit can be the entry point
-
-Create a fresh instance to drive its own graph.
-
-```python
-async with BookRepository() as books:      # brings up its Database and Config too
-    ...
-```
-
-## Overriding and composition
-
-Lifecycle methods are ordinary methods; override them and compose with `super()`:
-
-```python
-class Traced(Canary):
-    async def start(self) -> None:
-        log.info("starting %s", type(self).__name__)
-        await super().start()
-        log.info("started %s", type(self).__name__)
-
-
-class Service(Traced):
-    @start
-    async def go(self) -> None: ...
-```
-
-Phase hooks may be named anything, as long as the name does not collide with `init`, `start`,
-`stop`, `__aenter__` or `__aexit__`.
-
-## Substitutes
-
-A test double just subclasses what it replaces. When it overrides a hook it marks the method
-again — a method of the same name without the mark is no longer a hook:
-
-```python
-class FakeDatabase(Database):
-    @start
-    async def connect(self) -> None:
-        self.pool = InMemoryPool()
-```
-
-To swap it into the graph, provide it to the scope before the lifecycle begins:
-
-```python
-from canary_framework import scope_of
-
-service = UserService()
-scope_of(service).provide(Database, FakeDatabase())
-
-async with service:
-    ...
-```
-
-Every `dep(Database)` in the graph now returns that instance, and it takes part in the
-lifecycle as its own type: its own hooks run, and the dependencies it declares enter first.
-
-`provide` accepts only unowned instances of the requested type. Each key and object can be
-registered once. Replacements appear in `scope.instances` after the whole plan validates.
-An unreachable key raises `DeclarationError` and ends that root. Calling `scope_of(fake)`
-before initialization would establish the candidate as a separate root.
-
-Assigning to a dependency attribute (`service.database = ...`) raises
-`AttributeError`: it would change only that one attribute, leaving the rest of the graph on
-the original.
-
-## Who stops a unit? {#stop-is-a-unit-action}
-
-A fresh `Database()` can run as a root. A database obtained as `service.database` belongs to the service graph.
-Other dependencies may share its pool. Calling `init()`, `start()`, `stop()` or `async with` on that database raises `LifecycleError`.
-
-For independent shutdown, create separate roots. To share a pool, declare both services on one root.
-Use hooks and [`target`](lifecycle.md#custom-phases) for behavior that must also apply when embedded.
+!!! note "Callback inheritance"
+    A subclass can override a callback by name. Apply the phase decorator again to retain the callback in that phase.
+    An explicit call to `super()` can include the base implementation. Callbacks with distinct names are retained, with base declarations first.
+    The example aliases the decorator to `on_start` to avoid shadowing it with the `start` method in the class body.

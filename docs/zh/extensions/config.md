@@ -1,50 +1,62 @@
-# 配置
+# 外部化配置
 
-`canary_framework.config` 只有一个类：`Settings`，既是
-[pydantic-settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/) 的
-`BaseSettings`，也是图上的一个单元。
+`canary_framework.config.Settings` 将 [Pydantic Settings](https://docs.pydantic.dev/latest/concepts/pydantic_settings/)
+的配置模型作为单元纳入依赖图。`BaseSettings` 负责读取配置源、转换类型和校验字段，
+Canary 负责实例的创建和共享。使用同一配置类型的服务可以通过 `dep()` 访问同一个配置对象。
 
 ```bash
-pip install "canary-framework[config]"
+python -m pip install "canary-framework[config]"
 ```
 
-!!! note "暂行 API"
-    扩展包在稳定之前可能在次版本中调整，见[版本与兼容性](../versioning.md#extensions)。
+## 配置来源与优先级
 
-## 用法
+以下示例将数据库连接池的大小声明为一个正整数。`env_prefix="APP_"` 使字段 `pool_size`
+对应环境变量 `APP_POOL_SIZE`，`env_file=".env"` 指定从工作目录中的 `.env` 文件加载配置。
+在此例使用的配置来源中，优先级从高到低依次为构造参数、环境变量、`.env` 文件和字段默认值。
 
-把环境变量设成字符串 `12`。等服务启动时，配置中的值是什么类型？
+为便于比较，示例在同一进程中修改环境变量，并为每种配置创建新的根。运行示例的目录中无需提供 `.env` 文件。
 
 <!-- verify -->
 ```python title="settings_demo.py"
 import asyncio
 import os
 
-from canary_framework import Canary, dep, start
-from canary_framework.config import Settings
+from pydantic import Field, ValidationError
 from pydantic_settings import SettingsConfigDict
 
+from canary_framework import Canary, dep, start
+from canary_framework.config import Settings
+from canary_framework.test import running
 
-class AppConfig(Settings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_")
 
-    dsn: str = "sqlite://"
-    pool_size: int = 5
+class PoolConfig(Settings):
+    model_config = SettingsConfigDict(env_prefix="APP_", env_file=".env")
+
+    pool_size: int = Field(default=10, ge=1)
 
 
 class Database(Canary):
-    config = dep(AppConfig)
+    config = dep(PoolConfig)
 
     @start
-    def show_size(self) -> None:
-        size = self.config.pool_size
-        print(size, type(size).__name__)
+    def announce(self):
+        pool_size = self.config.pool_size
+        print("size", pool_size, type(pool_size).__name__)
 
 
 async def main():
-    os.environ["APP_POOL_SIZE"] = "12"
+    os.environ["APP_POOL_SIZE"] = "0"
+    try:
+        async with Database():
+            pass
+    except ValidationError as exc:
+        print("invalid", exc.errors()[0]["loc"])
+
+    os.environ["APP_POOL_SIZE"] = "21"
     async with Database():
         pass
+    async with running(Database, {PoolConfig: PoolConfig(pool_size=7)}) as database:
+        assert database.config.pool_size == 7
 
 
 if __name__ == "__main__":
@@ -52,33 +64,29 @@ if __name__ == "__main__":
 ```
 
 ```text title="python settings_demo.py"
-12 int
+invalid ('pool_size',)
+size 21 int
+size 7 int
 ```
 
-读环境变量、`.env`、类型校验，全部是 pydantic-settings 自己的行为，写法与它的文档完全一致。
-`Settings` 增加的只有一件事：它是单元，所以谁要用谁写 `dep(AppConfig)`，整张图共享同一个
-实例。
+第一次运行在构造 `PoolConfig` 时失败。字符串 `"0"` 可以转换为整数，但不满足 `ge=1` 的约束。
+`ValidationError` 给出了字段名。此时整个依赖图尚未进入启动阶段，因此 `Database.announce()` 没有执行。
 
-配置无效时，校验错误在 `init` 阶段构造这个配置单元时抛出，此时还没有任何单元运行过 `@start`。
+第二次运行使用环境中的 `21`。第三次运行通过 [`running()`](test.md#running) 提供
+`PoolConfig(pool_size=7)`，构造参数优先于环境变量。测试可以通过这种方式为单个作用域指定配置，
+同时保留进程原有的环境。
 
-类属性 `label = Key[str]()` 可用作[执行上下文](../context.md)的键。它不会读取环境变量或写入模型导出结果。
+## 配置的读取时机
 
-## 无参构造
+Canary 在初始化依赖图时无参构造自动创建的配置单元。必填字段必须有可用的配置来源。
+字段值在对象构造时读取。修改环境变量不会更新已运行的应用中的配置对象。
+使用上述配置时，如果环境中没有 `APP_POOL_SIZE`，则 `.env` 中的 `APP_POOL_SIZE=12`
+会覆盖默认值 `10`。
 
-框架无参构造每个单元，配置也不例外：每个字段都要能从默认值或环境中取到。
+## 配置单元的依赖与生命周期回调
 
-## 测试里换一份配置
-
-```python
-from canary_framework.test import running
-
-async with running(Service, {AppConfig: AppConfig(dsn="sqlite://:memory:")}) as service:
-    ...
-```
-
-## 配置自己的依赖与钩子
-
-`Settings` 是普通单元，可以声明依赖与钩子。`dep()` 写在模型里不会被当成字段：
+`Settings` 可以声明自己的依赖。`dep()` 和用作[执行上下文](../context.md)键的 `Key`
+不参与字段读取或模型序列化。以下示例假定 `SecretStore` 在初始化后即可读取凭据。
 
 ```python
 class AppConfig(Settings):
@@ -92,5 +100,5 @@ class AppConfig(Settings):
         self.password = self.secrets.read("db-password")
 ```
 
-钩子里赋值的属性必须是声明过的字段，这是 pydantic 模型的规则。字段不能叫 `init` / `start` /
-`stop`，它们是单元的方法。
+回调赋值的字段应预先在模型上声明。`init`、`start` 和 `stop` 是单元的生命周期方法，
+不能用作配置字段名。配置模块遵循[扩展兼容性约定](../versioning.md#extensions)。

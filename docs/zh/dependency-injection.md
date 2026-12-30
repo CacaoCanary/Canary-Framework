@@ -1,167 +1,182 @@
-# 依赖声明
+# 依赖注入
 
-## `dep()`
+依赖注入（Dependency Injection，DI）是一种由对象声明其所需的协作对象，再由外部提供这些对象的机制。
+在 Canary 中，单元通过类属性声明依赖。框架在初始化期间解析这些声明，将每个依赖类型与当前作用域内的一个实例关联。
 
-用 `dep()` 在类体里声明一条依赖：
+依赖声明同时参与对象的装配和生命周期管理。例如，服务声明对存储库的依赖后，框架会在服务初始化之前
+完成存储库的初始化，并在服务退出之后才释放存储库的资源。应用无需另外指定两者的启动和关闭顺序。
+
+## 声明依赖
+
+`canary_framework.dep` 接受单元的类作为参数。下例中的 `AccountService` 声明了一个
+`AccountRepository` 类型的依赖。
 
 ```python
 from canary_framework import Canary, dep
 
 
-class UserService(Canary):
-    database = dep(Database)
-    cache = dep(Cache)
+class AccountRepository(Canary):
+    def find_name(self, account_id: int) -> str | None:
+        return {1: "Ada"}.get(account_id)
+
+
+class AccountService(Canary):
+    repository = dep(AccountRepository)
+
+    def name_for(self, account_id: int) -> str | None:
+        return self.repository.find_name(account_id)
 ```
 
-它是一个描述符，读取时从所在作用域取回共享实例。四条性质：
+`repository` 是由服务定义的属性名。静态类型检查器可以从 `dep(AccountRepository)` 推断
+`self.repository` 的类型。调用方使用存储库的公开方法，无需访问框架的实例表。
 
-**属性名由你决定。** 注入名不来自被依赖的类名，因此可以为实现类起一个抽象的名字：
+`dep()` 返回一个 Python 描述符。通过单元实例读取属性时，描述符按声明的类型从该单元所属的作用域中取得实例。
+读取属性不会创建对象。依赖属性是只读的，直接对 `service.repository` 赋值会引发 `AttributeError`。
 
-```python
-class AlertDispatcher(Canary):
-    sink = dep(LoggingAlertSink)     # self.sink，不是 self.logging_alert_sink
-```
+!!! note "运行时类型"
+    Python 在执行类体时计算 `dep(AccountRepository)`。因此，`AccountRepository` 必须在运行时可见。
+    仅在 `if TYPE_CHECKING:` 中导入该类不能满足这一要求。传入未继承 `Canary` 的类会立即引发 `DeclarationError`。
 
-**类型是推断出来的。** `dep()` 的返回值标注为被依赖的类型，所以 `database` 的类型就是
-`Database`，不必另写注解，类型检查器与 IDE 都能识别。
+## 依赖解析过程 {#resolution}
 
-**子类可以换掉一条依赖。** 依赖和钩子一样按属性名解析：子类用同名属性再写一条 `dep()`，
-基类那条就被替换，原先的那个类型不会被构造，也不会启动。
+以 `AccountService` 为根启动应用时，依赖解析按以下顺序进行。
 
-```python
-class Importer(Canary):
-    queue = dep(Queue)
+1. 根单元的 `init()` 方法触发依赖图的构建。框架读取每个单元的声明，并沿依赖关系递归解析可达的类型。
+   如果为某个类型提供了替换实例，框架使用该实例所属类的声明。
+2. 框架检查循环依赖、替换实例的可达性和生命周期阶段的兼容性。这些检查在调用第一个生命周期回调之前完成。
+3. 框架按依赖顺序构造尚未提供的单元并执行初始化回调。执行 `AccountService` 的 `@init` 方法时，
+   可以通过 `self.repository` 访问已初始化的存储库。
 
+在构造器中访问依赖属性会引发 `LifecycleError`。仅调用 `scope_of(service)` 建立作用域也不会触发依赖解析。
+一旦启动应用，所有可达的依赖都参与生命周期，即使业务方法从未读取某个属性。
+只有运行时才能确定的资源集合可以由[一个单元统一管理](patterns.md#dynamic)。
 
-class BulkImporter(Importer):
-    queue = dep(BulkQueue)          # 只依赖 BulkQueue，不再依赖 Queue
-```
+## 单元作用域 {#sharing}
 
-用同名的非 `dep()` 值覆盖（如 `queue = None`），这条依赖就被去掉。
+`Scope` 规定了单元实例的共享范围。同一作用域内，所有声明为同一类型的依赖都引用同一个实例。
+这种共享以根单元为界。在同一进程或事件循环内启动多个根单元，每个根都具有独立的作用域。
 
-**声明不需要求值。** 描述符持有的是类对象本身而非名字，因此不受
-`from __future__ import annotations`、`if TYPE_CHECKING` 或函数作用域的影响。
-
-## 只能依赖单元
-
-```python
-class Plain: ...
-
-
-class Broken(Canary):
-    thing = dep(Plain)
-```
-
-```
-DeclarationError: dep(<class '__main__.Plain'>): not a Canary subclass
-```
-
-检查发生在类体求值的那一刻，错误指向写下 `dep(...)` 的那一行。类型检查器也会拒绝它，
-因为 `dep()` 的类型参数以 `Canary` 为界。
-
-## 依赖何时可用
-
-依赖在 `@init` 之后可用，在 `__init__` 中不可用：
-
-```python
-class Broken(Canary):
-    config = dep(Config)
-
-    def __init__(self) -> None:
-        print(self.config)      # LifecycleError
-```
-
-```
-LifecycleError: Broken.config is unavailable before the lifecycle begins.
-Dependencies exist from @init onward, not in __init__.
-```
-
-## 作用域：一个作用域就是一张图
-
-一次运行共享的状态保存在 `Scope` 里。对未归属的单元调用 `scope_of(root)` 或驱动其生命周期，
-都会将它确定为根。读取 `dep` 不构造对象。初始化时，调度器根据可达计划接管替身，并按依赖顺序
-构造其余单元。仅建立作用域还不能读取依赖。
-
-### 两条路径会拿到几份配置？ {#sharing}
-
-`Root` 下挂着 `Left` 和 `Right`，两边都声明了 `dep(Config)`。再构造一个 `Root`，
-现在一共有四条访问配置的路径。用 `is` 比较对象身份，排除“值相等，实例不同”的情形。
+以下示例中的两个存储库使用不同的属性名引用 `DataSource`。
 
 <!-- verify -->
 ```python title="scope.py"
 import asyncio
 
-from canary_framework import Canary, dep
+from canary_framework import Canary, dep, deps_of, scope_of
 
 
-class Config(Canary):
+class DataSource(Canary):
     pass
 
 
-class Left(Canary):
-    config = dep(Config)
+class AccountRepository(Canary):
+    source = dep(DataSource)
 
 
-class Right(Canary):
-    config = dep(Config)
+class AuditRepository(Canary):
+    database = dep(DataSource)
 
 
-class Root(Canary):
-    left = dep(Left)
-    right = dep(Right)
+class Application(Canary):
+    accounts = dep(AccountRepository)
+    audit = dep(AuditRepository)
 
 
-async def main():
-    async with Root() as a, Root() as b:
-        print("same root:", a.left.config is a.right.config)
-        print("two roots:", a.left.config is b.left.config)
+async def main() -> None:
+    print(deps_of(AccountRepository) == (DataSource,))
+    async with Application() as first, Application() as second:
+        source = first.accounts.source
+        print(source is first.audit.database)
+        print(source is scope_of(first).instances[DataSource])
+        print(source is second.accounts.source)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
 ```text title="python scope.py"
-same root: True
-two roots: False
+True
+True
+True
+False
 ```
 
-四条路径，两个实例。`a` 内的两个分支共享配置，`b` 的配置完全独立。
-如果 `Config` 换成连接池，这意味着同一张图不会重复建池。测试可以各启动一个根，
-避免相互污染。反过来，如果你把两个独立构造的根放进同一个事件循环，它们也不会自动共享连接。
+`deps_of()` 根据类定义返回直接依赖。`scope_of(first).instances` 则包含本次运行的实际对象。
+前三个表达式说明两个存储库引用的是作用域中登记的数据源。最后一个表达式说明第二个根使用独立的数据源。
 
-以类型为键还有一个代价。给 `dep(Database)` 起名 `primary` 和 `replica` 只会得到同一个实例。
-固定的两套库可以用[两个子类](patterns.md#several-instances-of-one-kind)分别声明；
-运行中才知道租户数量时，考虑让一个单元持有并回收按租户索引的连接池。
+共享范围也决定了适合保存在单元上的状态。连接池通常可以在同一个应用中共享。
+请求标识、事务和从连接池借出的连接具有更短的生命周期，适合保存在[执行上下文](context.md)中。
+单元的共享并不为其方法提供互斥访问。
 
-下面的片段可放在 `async with` 内，把 `root` 换成 `a`。
+## 替换依赖 {#replace}
 
-需要观察作用域时用 `scope_of()`：
+应用可以通过继承更改单个单元的依赖声明，也可以为某个作用域中的依赖类型指定实例。
+两种方式的区别在于哪些使用者会受到影响。
+
+### 覆盖继承的声明
+
+在前例的基础上，以下定义只更改 `ReportingRepository` 使用的数据源。
 
 ```python
-from canary_framework import scope_of, start
+class ReadOnlyDataSource(DataSource):
+    pass
 
-scope = scope_of(root)
-scope.instances          # 类型 -> 实例
-scope.entered(start)   # 类型 -> 进入 start 阶段的单元，依赖在前
+
+class ReportingRepository(AccountRepository):
+    source = dep(ReadOnlyDataSource)
 ```
 
-## 依赖成环
+单元的依赖声明按属性名继承。`ReportingRepository` 只声明了对 `ReadOnlyDataSource` 的依赖。
+`AuditRepository` 仍然依赖 `DataSource`。即使前者是后者的子类，它们也是两个独立的依赖键。
+如果子类用普通属性覆盖 `source`，该属性就不再表示依赖。
+
+### 在作用域内提供实例
+
+`Scope.provide()` 可以替换所有使用同一个声明类型的依赖。下面的代码沿用 `Application` 的原始定义。
 
 ```python
-class A(Canary): ...
-
-
-class B(Canary):
-    a = dep(A)
-
-
-A.b = dep(B)
+async def run_with_replica() -> None:
+    app = Application()
+    replica = ReadOnlyDataSource()
+    scope = scope_of(app)
+    scope.provide(DataSource, replica)
+    async with app:
+        assert app.accounts.source is replica
+        assert app.audit.database is replica
+        assert scope.key_of(replica) is DataSource
+        assert scope.resolve(DataSource) is ReadOnlyDataSource
 ```
 
-```
-CircularDependencyError: circular dependency: A -> B -> A
+`DataSource` 仍是查找实例所用的键。`ReadOnlyDataSource` 决定实例实际具有的依赖和回调。
+显式声明的 `dep(ReadOnlyDataSource)` 仍会按自己的类型解析。
+
+每个键只能登记一次，同一实例也只能登记在一个键下。必须在初始化之前提供实例。
+如果替换上层单元后某个已登记的依赖不再可达，初始化会以 `DeclarationError` 结束。
+有关测试中的使用方式，请参阅[测试支持](extensions/test.md#running)。
+
+## 循环依赖 {#cycles}
+
+如果一个单元直接或间接依赖自身，框架就无法确定满足所有依赖的初始化顺序。
+替换实例引入的新依赖也参与循环检测。以下示例在 `scope.py` 的定义上增加一个需要审计存储库的数据源。
+
+```python
+class AuditedDataSource(DataSource):
+    audit = dep(AuditRepository)
+
+
+async def initialize() -> None:
+    app = Application()
+    scope_of(app).provide(DataSource, AuditedDataSource())
+    await app.init()
 ```
 
-依赖图在任何钩子运行之前构建，因此环会在一切开始之前被报告——连无关分支上的单元也不会
-运行。异常携带的是走到环上的路径。实践中环很难写出来：`dep(B)` 在类体求值时 `B`
-必须已经存在，所以直接的相互依赖写不出来。
+```text
+CircularDependencyError: circular dependency: Application -> AccountRepository -> DataSource -> AuditRepository -> DataSource
+```
+
+`AuditRepository` 本身需要 `DataSource`，而替换后的数据源又需要 `AuditRepository`。
+异常的 `cycle` 属性包含从根到重复节点的类型路径。即使应用尚未调用审计方法，这一声明也会使初始化失败。
+
+一种常用的处理方式是将审计操作移到同时使用数据源和审计存储库的服务中。
+这样，数据源可以独立完成初始化，审计策略也可以独立于数据访问实现进行测试。

@@ -1,45 +1,21 @@
-# 常见用法
+# 应用生命周期管理
 
-常见任务的写法，只用 `Canary`、`dep()` 与阶段。
+宿主决定应用何时启动和关闭，单元声明各自的资源需求和生命周期回调。
+对于独立运行的应用，宿主通常是调用 `asyncio.run()` 的入口模块。对于由服务器托管的 Web 应用，
+服务器可以通过 ASGI lifespan 协议通知应用启动和关闭。
 
-## 测试替身 {#test-doubles}
+## 与宿主集成 {#hosting}
 
-继承要替换的单元，在生命周期开始之前把实例登记进作用域。之后图中所有 `dep(Database)` 都
-取回这个替身：
+如果宿主支持异步上下文管理器，可以在宿主的生命周期内进入根单元，将返回的实例提供给请求处理程序。
+每次应用启动都应创建新的根实例。参见 [FastAPI 集成](fastapi.md#lifespan)。
 
-```python
-import pytest
+如果宿主使用独立的回调，应在启动回调中依次等待 `root.init()` 和 `root.start()`，
+并在关闭回调中等待 `root.stop()`。需要在关闭前完成的工作可以通过 [`Context`](context.md) 登记。
+在这两种集成方式下，框架都负责[启动失败时的回滚](lifecycle.md#rollback)。
 
-from canary_framework import scope_of
+## 根据配置选择实现
 
-
-class FakeDatabase(Database):
-    @start
-    async def connect(self) -> None:
-        self.rows: list[dict] = []
-
-    @stop
-    async def close(self) -> None: ...
-
-
-@pytest.fixture
-async def service():
-    service = UserService()
-    scope_of(service).provide(Database, FakeDatabase())
-    async with service:
-        yield service
-
-
-async def test_register(service: UserService) -> None:
-    await service.register("ada")
-    assert service.database.rows == [{"name": "ada"}]
-```
-
-替身运行自己的钩子，进入自己的类声明的依赖。规则见[单元 › 替身](canary.md#substitutes)。
-
-## 按配置选择实现
-
-连接到什么由单元自己决定。从依赖中读取配置，在 `@start` 里选择实现：
+当数据库驱动由外部配置决定时，可以将驱动的创建和关闭封装在数据源单元中。以下代码中的 `Driver`、`PostgresDriver` 和 `SqliteDriver` 表示应用提供的驱动接口和实现。
 
 ```python
 import os
@@ -75,14 +51,18 @@ class Database(Canary):
 
 其余单元只依赖 `Database`，不需要知道背后是哪个实现。
 
-各个实现应在钩子里构造，而不是各自用 `dep()` 声明：依赖是静态的，声明过的单元无论是否
-用到都会被启动。
+如果将两种驱动都声明为依赖，框架在启动时会同时处理它们。在回调中创建选定的驱动可以避免初始化未使用的实现。
 
-## 同一种东西的多个实例 {#several-instances-of-one-kind}
+### 在测试中选择实现 {#test-doubles}
 
-一张图里每个**类型**一个实例，而子类是另一个类型。需要固定的几个同类实例时，各写一个子类：
+当实现由测试预先确定时，可以在初始化之前使用 `Scope.provide()` 注册一个替换实例。
+这样，框架在解析依赖图时就可以使用替换类型的声明。相比之下，前例中的驱动选择发生在 `@start` 回调中，
+此时单元之间的依赖关系已经确定。有关如何在测试中控制作用域，请参阅[替换依赖](extensions/test.md#clock)。
 
-这里用 `open_pool` 代表项目中异步数据库驱动的建池函数。
+## 同一基类的多个实例 {#several-instances-of-one-kind}
+
+同一个作用域按声明类型共享实例。对于数量固定、用途不同的连接池，可以为每个连接池声明一个子类。
+以下示例使用 `open_pool` 表示应用所用数据库驱动提供的异步建池函数。
 
 ```python
 class Database(Canary):
@@ -111,21 +91,77 @@ class ReportService(Canary):
 
 `Database` 与 `Replica` 是两个单元：各有一个实例，各自运行继承来的钩子，各自被回收。
 
-数量要到运行时才知道的情形（按配置起 N 个）不能这样表达——依赖是写在类上的。这时由一个单元
-在自己的 `@start` 里创建并持有它们。
+### 动态数量的资源 {#dynamic}
 
-## 执行到一半失败的钩子
+当连接池的数量由运行时配置决定时，单元可以用标准库的 `AsyncExitStack` 管理这些资源。
+示例使用区域名代表连接池，并模拟第三个池在创建时发生的异常。
 
-`@start` 执行到一半抛错时，内核等待同层的独立分支完成，再按依赖逆序回收。这个单元也会执行 `@stop`。
-`@stop` 应只释放实际获取到的资源——上例中 `pool` 默认为 `None` 正是为此。
+<!-- verify -->
+```python title="pools.py"
+import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
 
-## 钩子里的阻塞操作 {#blocking-work-in-hooks}
+from canary_framework import Canary, start, stop
 
-同步钩子在事件循环里执行。耗时的同步钩子会拖住所有与它一起进入的单元，而不只是依赖它的
-单元。把阻塞调用放到线程里：
+
+@asynccontextmanager
+async def open_pool(name):
+    if name == "west":
+        raise ConnectionError(name)
+    print("open", name)
+    try:
+        yield name
+    finally:
+        print("close", name)
+
+
+class Pools(Canary):
+    def __init__(self):
+        self.stack = AsyncExitStack()
+        self.pools = {}
+
+    @start
+    async def connect(self):
+        for name in ("north", "south", "west"):
+            self.pools[name] = await self.stack.enter_async_context(open_pool(name))
+
+    @stop
+    async def close(self):
+        await self.stack.aclose()
+
+
+async def main():
+    try:
+        async with Pools():
+            print("ready")
+    except ConnectionError as exc:
+        print("failed", exc)
+
+
+asyncio.run(main())
+```
+
+```text title="python pools.py"
+open north
+open south
+close south
+close north
+failed west
+```
+
+`Pools` 的启动回调已经开始执行，因而 `@stop` 会调用 `aclose()`。
+栈中只包含成功进入的两个管理器，释放顺序与获取顺序相反。
+如果管理器本身在进入期间抛出异常，由它负责清理尚未交给栈的资源。
+
+## 回调中的阻塞操作 {#blocking-work-in-hooks}
+
+同步生命周期回调在事件循环线程中执行。一个耗时的阻塞操作会推迟同一事件循环中其他任务的执行，
+即使这些任务之间没有依赖关系。对于支持跨线程调用的同步 I/O 接口，可以使用 `asyncio.to_thread()`。
 
 ```python
 class Index(Canary):
+    corpus = dep(Corpus)
+
     @init
     async def build(self) -> None:
         self.index = await asyncio.to_thread(build_index, self.corpus.path)
@@ -133,7 +169,7 @@ class Index(Canary):
 
 很快就能完成的同步钩子——读一个配置、构造一个小对象——保持原样即可。
 
-## 限时关闭
+## 关闭超时 {#shutdown-timeout}
 
 `stop()` 等待每个 `@stop` 完成——依赖者在前，互不依赖的单元同时进行——也会等待仍在进行的
 `start()`。需要给关闭设期限时，用 `asyncio.timeout` 包住它：
@@ -148,10 +184,10 @@ except TimeoutError:
 
 停机发起者超时会打断当时正在执行的退出钩子。内核继续排空并收回其余资源，再次调用 `stop()` 可等待同一次清理。
 
-## 分两步停机 {#two-step-shutdown}
+## 分阶段关闭应用 {#two-step-shutdown}
 
-守护进程的停机常常不是一步：先停止接收新的工作，把在途的做完，然后才回收资源。`@stop` 只能
-表达后一半。前一半用一对自定义阶段，离开它时本单元在前——根先关闸，再轮到下面的单元排空：
+有些应用需要先停止接收新任务，等待已提交的工作结束，再释放底层资源。
+可以在 `start` 之后定义一个 `serving` 阶段，将停止接收任务和等待任务完成的操作放入与之配对的 `drain` 阶段。
 
 <!-- verify -->
 ```python title="shutdown.py"
@@ -215,56 +251,18 @@ worker drained
 worker stopped
 ```
 
-`Host` 只声明了一个依赖。内核从 `Daemon` 读出 `serving` 目标，等全图 `start` 成功后才开始接单。
-退出时 `Daemon.refuse` 先关闸，`Worker.finish` 随后排空。在所有 `drain` 完成前，`start` 获取的资源仍在。
-若直接运行 `Daemon()`，顺序完全相同。常驻服务还应移除已完成任务、处理失败并设置排空期限。
+`Daemon` 指定 `target=serving` 后，即使由 `Host` 驱动，框架也会在所有单元完成 `start` 之后进入 `serving`。
+退出时，`Daemon.refuse()` 先停止接收任务，随后 `Worker.finish()` 等待已提交的任务结束。
+在 `drain` 完成前，`start` 阶段获取的资源仍可用。长期运行的服务还应移除已完成的任务并处理失败和超时。
 
-## 接入宿主
+## 启动重试 {#retry}
 
-框架不认识任何外壳。宿主接收异步上下文管理器时：
-
-```python
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    async with UserService() as service:
-        app.state.service = service
-        yield
-
-
-app = FastAPI(lifespan=lifespan)
-```
-
-宿主接收启停回调时，交给它单元的方法：
-
-```python
-service = UserService()
-scheduler.on_startup(service.init, service.start)
-scheduler.on_shutdown(service.stop)
-```
-
-脚本与命令行：
-
-```python
-async def main() -> None:
-    async with UserService() as service:
-        await service.run_once()
-
-
-asyncio.run(main())
-```
-
-## 重新运行与重试
-
-失败后的实例已经结束。只重试启动时，把业务执行放在重试循环之外，避免重复提交。
+若应用允许对暂时的连接失败进行重试，每次尝试都应创建新根。以下示例中的 `Service` 表示应用入口，
+`serve()` 表示请求处理循环。将该循环放在重试逻辑之外，可以避免因业务异常而重复执行已经提交的操作。
 
 ```python
 for attempt in range(3):
-    service = UserService()
+    service = Service()
     try:
         await service.init()
         await service.start()

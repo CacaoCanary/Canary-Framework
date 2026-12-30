@@ -1,43 +1,24 @@
 # API Reference
 
-Every public name of the core is exported from `canary_framework`, and this page lists them.
-The extensions document their own API: [Testing](extensions/test.md),
+The `canary_framework` package exports the core API. This chapter groups the public interfaces by unit declaration, scope, lifecycle phase, execution context, logging, and exception type.
+For extension APIs, see [Testing](extensions/test.md),
 [Configuration](extensions/config.md), [Web Application](extensions/app.md),
 [Web Server](extensions/server.md) and [HTTP Client](extensions/client.md).
 
 ```python
 from canary_framework import (
     Canary, dep,                                  # declaration
-    Context, Key, REQUEST_ID,                     # one execution
-    Running, Entry, entry_of,                     # ongoing work
+    Scope, scope_of, deps_of,                     # scope and dependencies
     init, start, stop, Phase,                     # phases
-    Scope, scope_of, deps_of,                     # engine
+    Running, Entry, entry_of,                     # ongoing work
+    Context, Key, REQUEST_ID,                     # one execution
     CanaryLog,
     CanaryError, DeclarationError, ConstructionError,
     CircularDependencyError, LifecycleError,      # exceptions
 )
 ```
 
-## [Logging](logging.md)
-
-`CanaryLog(logger, extra=None)` accepts a standard `logging.Logger` and optional shared fields.
-Per-call `extra` overrides matching fields. Subclasses can override `process`.
-
-## [Execution contexts](context.md)
-
-| API | Meaning |
-|---|---|
-| `async with Context(unit, budget=None) as ctx` | Register one execution on a running unit. Shutdown refuses new work and waits for existing executions. Omit the unit for an independent execution. |
-| `Context.current()` | Innermost active execution or `None`. |
-| `ctx.child(owner=None, budget=None)` | Create a child. Entry registers it and can hold another running unit. |
-| `ctx.deadline` | Read-only event loop deadline. The budget is in seconds. Expiry does not cancel the task. |
-| `ctx.remaining()` / `ctx.expired()` | Seconds left, clamped to zero. Unbounded executions return `None` for deadline and remaining time and `False` for expiry. |
-| `key = Key[T]()` | Typed key compared by identity. |
-| `REQUEST_ID` | Shared `Key[str]` for correlation. The host can bind it. The core never generates or transmits an ID. |
-| `ctx.bind(key, value)` / `ctx.get(key)` | Write locally and read the nearest binding along the parent chain. A miss returns `None`. |
-| `await ctx.enter(manager)` | Borrow from a sync or async context manager. Release in reverse order in the same task. |
-
-## Declaration
+## Unit Declarations
 
 ### `class Canary`
 
@@ -47,7 +28,7 @@ The unit base class. Subclass it and you have a unit.
 |---|---|
 | `async init()` | Validate the plan and initialize the graph in dependency order. |
 | `async start()` | Advance to the target after initialization. Unwind on failure. |
-| `async stop()` | Close admission, unwind in reverse, and end the instance. Idempotent. |
+| `async stop()` | Stops admitting executions, waits for ongoing work, and releases resources in reverse dependency order. Idempotent. |
 | `async __aenter__()` | Calls `init()` then `start()`, reclaiming and re-raising on failure. Returns self. |
 | `async __aexit__(...)` | Calls `stop()`; never suppresses the exception. |
 
@@ -55,11 +36,15 @@ Subclasses may override these and compose with `super()`. Phase hooks must not u
 
 ### `dep(cls)`
 
-Declare a dependency; typed to return an instance of `cls`.
+[Declares a dependency](dependency-injection.md) on a unit. `dep(cls)` returns a read-only descriptor. The instance attribute has the static type `cls`.
 
 ```python
-class UserService(Canary):
-    database = dep(Database)
+class AccountRepository(Canary):
+    pass
+
+
+class AccountService(Canary):
+    repository = dep(AccountRepository)
 ```
 
 - You choose the attribute name; it is unrelated to the dependency's class name.
@@ -67,7 +52,35 @@ class UserService(Canary):
 - Raises `DeclarationError` when `cls` is not a `Canary` subclass, while the class body is
   being evaluated.
 
-## Phases
+## `class Scope` {#scope}
+
+Each root has a [scope](dependency-injection.md#sharing). The following properties and methods expose the state of the current run.
+
+| Inspection | Meaning |
+|---|---|
+| `root` | The sole driver of this scope. |
+| `instances`, `graph` | Read-only instance table and dependency graph in topological order. |
+| `ready` | The final target has been reached and shutdown has not begun. |
+| `closing` | Shutdown has been requested. Stays true after cleanup. |
+| `accepting(unit)` | Whether `Context` can start on this unit, including local task checks. |
+| `phase_results()` | Iterate over unit keys, stage names and diagnostic snapshots without exception objects. |
+
+| Method | Description |
+|---|---|
+| `provide(cls, unit)` | Propose a replacement before initialization. Ownership transfers after plan validation. An unreachable key raises `DeclarationError`. |
+| `resolve(cls)` | The type standing in for `cls`: a provided unit's type, or `cls`. |
+| `key_of(unit)` | The type `unit` is registered under: for a provided unit, the type it replaces. |
+| `entered(phase)` | Returns units that have entered `phase` and have yet to leave it, keyed by declared type. Includes partially acquired resources. |
+
+### `scope_of(unit)`
+
+The scope a unit belongs to. A root unit gets a fresh one on first use.
+
+### `deps_of(cls)`
+
+The dependencies `cls` declares: base class first, in definition order, deduplicated by type.
+
+## Lifecycle Phases
 
 ### `init` / `start` / `stop`
 
@@ -110,35 +123,28 @@ Conflicting declarations raise `DeclarationError`. Driving a child, reusing a fi
 Waiting leaves resources in place. On exit, the engine includes task failures that `wait()`
 has yet to report alongside any leave hook errors. [Run the receiver example](lifecycle.md#entry).
 
-### `class Scope`
+## [Execution Contexts](context.md)
 
-| Inspection | Meaning |
+| API | Meaning |
 |---|---|
-| `root` | The sole driver of this scope. |
-| `instances`, `graph` | Read-only instance table and dependency graph in topological order. |
-| `ready` | The final target has been reached and shutdown has not begun. |
-| `closing` | Shutdown has been requested. Stays true after cleanup. |
-| `accepting(unit)` | Whether `Context` can start on this unit, including local task checks. |
-| `phase_results()` | Iterate over unit keys, stage names and diagnostic snapshots without exception objects. |
+| `async with Context(unit, budget=None) as ctx` | Register one execution on a running unit. Shutdown refuses new work and waits for existing executions. Omit the unit for an independent execution. |
+| `Context.current()` | Innermost active execution or `None`. |
+| `ctx.child(owner=None, budget=None)` | Create a child. Entry registers it and can hold another running unit. |
+| `ctx.deadline` | Read-only event loop deadline. The budget is in seconds. Expiry does not cancel the task. |
+| `ctx.remaining()` / `ctx.expired()` | Seconds left, clamped to zero. Unbounded executions return `None` for deadline and remaining time and `False` for expiry. |
+| `key = Key[T]()` | Typed key compared by identity. |
+| `REQUEST_ID` | Shared `Key[str]` for correlation. The host can bind it. The core never generates or transmits an ID. |
+| `ctx.bind(key, value)` / `ctx.get(key)` | Write locally and read the nearest binding along the parent chain. A miss returns `None`. |
+| `await ctx.enter(manager)` | Borrow from a sync or async context manager. Release in reverse order in the same task. |
 
-| Method | Description |
-|---|---|
-| `provide(cls, unit)` | Propose a replacement before initialization. Ownership transfers after plan validation. An unreachable key raises `DeclarationError`. |
-| `resolve(cls)` | The type standing in for `cls`: a provided unit's type, or `cls`. |
-| `key_of(unit)` | The type `unit` is registered under: for a provided unit, the type it replaces. |
-| `entered(phase)` | The units holding what `phase` acquired — entered and not yet left — by type. |
+## [Logging](logging.md)
 
-### `scope_of(unit)`
-
-The scope a unit belongs to. A root unit gets a fresh one on first use.
-
-### `deps_of(cls)`
-
-The dependencies `cls` declares: base class first, in definition order, deduplicated by type.
+`CanaryLog(logger, extra=None)` accepts a standard `logging.Logger` and optional shared fields.
+Per-call `extra` overrides matching fields. Subclasses can override `process`.
 
 ## Exceptions
 
-All inherit `CanaryError`, so one `except CanaryError` catches everything.
+The framework exceptions below inherit from `CanaryError`. Hooks keep their own exception types. Catch a driver’s `ConnectionError` separately.
 
 | Exception | Raised when |
 |---|---|
@@ -148,5 +154,4 @@ All inherit `CanaryError`, so one `except CanaryError` catches everything.
 | `CircularDependencyError` | The dependency graph has a cycle; raised before any hook runs. Carries `cycle`, the path that reaches it. |
 | `LifecycleError` | A unit used outside its lifecycle: a dependency read in `__init__`, or a phase entered before its predecessor. |
 
-Several reclamation failures are combined into the standard library's `ExceptionGroup`, which
-is not a `CanaryError`.
+On normal shutdown, even a single ordinary exception from a leave hook reaches the caller in an `ExceptionGroup` after cleanup. See [how failures reach the caller](lifecycle.md#errors) for startup and business errors.

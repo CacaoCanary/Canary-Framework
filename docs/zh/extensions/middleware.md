@@ -1,14 +1,16 @@
 # 中间件与拦截器
 
-`Middleware` 和 `Guard` 都是单元。用 `dep()` 把它们放到应用图上，再用 `@use(...)`
-选择在哪些应用、路由或接口上执行。它们的依赖、生命周期和测试替身与其他单元相同。
-只声明 `dep()` 不会开启拦截。
+Web 应用可以使用 `Guard` 在调用接口前检查访问条件，也可以使用 `Middleware` 包围下游调用，
+在调用前后处理请求和响应。如果只需判断是否允许请求继续执行，`Guard` 可以直接表达这一约束。
+需要检查或替换下游响应时，应使用 `Middleware`。
 
-## 一个读写分离的例子
+两者都作为单元参与依赖注入、生命周期管理和测试。`dep()` 声明应用或路由所依赖的单元，
+`@use(...)` 指定在哪些应用、路由或接口上执行拦截。仅声明依赖不会启用拦截。
 
-下面的应用允许查询订单。进入维护时，写接口拒绝新请求，查询接口继续服务。
+## 接口级和应用级拦截
 
-运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+维护期间，订单服务允许查询，暂停新建订单。以下应用将 `Writable` 限定在写接口上，
+同时在应用级使用 `Stamp` 为正常返回的响应添加服务标识。示例需要 `canary-framework[app]` 和 `httpx`。
 
 <!-- verify -->
 ```python title="maintenance.py"
@@ -84,9 +86,8 @@ if __name__ == "__main__":
 读请求经过 `Stamp`，它在响应返回时补上了服务名。写请求触发 `Writable` 抛错，
 `await call_next(request)` 后面的普通语句不会执行。这里的 `30` 由拦截器写入 `Retry-After`，单位是秒。
 
-在 `async with Api() as api` 中设置 `api.orders.writable.gate.accepting = False`，
-此时即使 POST 的请求体缺失，也会先得到 503。把 `@use(Writable)` 移到 `Orders`
-类上，就能同时拦截该路由及其子路由的全部接口。
+写操作缺少请求体，通常会导致 422。在本例中，`Writable` 在参数校验前拒绝了请求，
+因此客户端收到 503。如果将 `@use(Writable)` 移到 `Orders` 类上，维护期间查询接口也会受到限制。
 
 ## 声明和执行顺序
 

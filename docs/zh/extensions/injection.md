@@ -1,17 +1,17 @@
 # 请求依赖注入
 
-用 `dep()` 声明应用共享的单元。把只属于本次请求的数据放在接口形参上，用
-`Annotated[T, Inject(provider)]` 指定谁来提供它。并发请求各自拿到自己的值。WebSocket
-接口以整条连接为单位，共享同一批提供者的结果直到连接结束。
+Web 应用中的依赖通常具有两种不同的生命周期。例如，连接池的生命周期与应用相同，而事务中的
+连接只供当前请求使用。应用通过 [`dep()`](../dependency-injection.md) 引用连接池单元。
+接口方法可以通过 `Annotated[T, Inject(provider)]` 声明一个参数，由提供者（provider）在处理请求时取得值。
 
-接口或提供者可以直接声明 `ctx: Context`，从 `canary_framework` 导入。这个形参不会出现在
-OpenAPI 中。接口拿到 `call`，提供者拿到它声明的作用域，默认是 `request`。
-`Context.current()` 始终指向当前最内层，因此提供者要把资源留到发送结束时，使用传入的
-`ctx.enter()` 或 `request.enter()`。两者都由[执行上下文](../context.md)回收。
+提供者可以声明自己的输入，也可以依赖其他提供者。应用初始化时，Canary 解析提供者之间的关系，
+并将所有外部输入纳入接口的[参数绑定](app.md#parameters)。每次请求通过校验后，框架才开始调用提供者。
 
-## 提供者与依赖关系
+## 提供者的调用与结果共享 {#providers}
 
-接口和 `greeting` 都要读取语言。连发两次请求，数一数 `Language` 实际调用几次。运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+在同一个请求中，多处引用同一个提供者时，Canary 会复用第一次调用的结果。例如，以下接口需要
+返回问候语和所用的语言。接口直接依赖 `Language`，同时又通过 `greeting` 间接依赖它。
+示例使用 `canary-framework[app]` 和 `httpx`。
 
 <!-- verify -->
 ```python title="languages.py"
@@ -74,15 +74,23 @@ Hello, Ada
 直接声明 `dep(Language)`。启动前通过 `provide` 注册的替身同样生效。提供者也可以是
 普通函数、异步函数或可调用对象。不要在共享实例的属性里保存请求数据。
 
-应用在 `@init` 时解析整棵提供者依赖图。每个提供者都沿用接口的参数绑定规则，路径中的
-参数也可以只由某个提供者接收。请求到来时先校验全部输入，然后按依赖顺序执行提供者。
-提供者的返回类型由开发者保证。接口表里的注入参数标为 `source="inject"`，
+路径参数可以仅由提供者接收。提供者应保证返回值符合声明的类型。接口表中的注入参数标为 `source="inject"`，
 `param.inputs` 给出这个提供者的形参。
 
 循环依赖、重复标记、给注入形参指定默认值、同一提供者声明两个作用域，都会触发
 `DeclarationError`。单元和提供者应放在模块级，方便 Python 解析延迟求值的注解。
 
-## 回收时机
+## 请求资源的生命周期 {#transactions}
+
+生成器提供者的 `yield` 将资源的获取和释放分开。选择作用域时，需要确定最后一次使用资源发生在
+接口方法返回之前，还是响应正文发送期间。[事务示例](../web-service.md#transactions)展示了提交时机及其对异常处理的影响。
+
+WebSocket 以整条连接为单位，同一批提供者结果可以在多条消息之间共享。
+
+接口或提供者可以直接声明 `ctx: Context`，从 `canary_framework` 导入。这个形参不会出现在
+OpenAPI 中。接口拿到 `call`，提供者拿到它声明的作用域，默认是 `request`。
+`Context.current()` 始终指向当前最内层，因此提供者要把资源留到发送结束时，使用传入的
+`ctx.enter()` 或 `request.enter()`。两者都由[执行上下文](../context.md)回收。
 
 普通 `return` 只传值。返回共享的客户端或池时，即使它有 `__aenter__`，请求也不会进入或关闭它。
 需要随请求归还的资源，可以用一次 `yield` 提供，或在异步提供者中显式登记。

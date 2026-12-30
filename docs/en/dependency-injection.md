@@ -1,174 +1,185 @@
-# Dependencies
+# Dependency Injection
 
-## `dep()`
+Dependency injection (DI) lets an object declare the collaborators it requires and obtain them from an external source.
+In Canary, a unit declares dependencies as class attributes. During initialization, the framework resolves these declarations
+and associates each dependency type with an instance in the current scope.
 
-Declare a dependency in the class body:
+A dependency declaration participates in both object assembly and lifecycle management. For example, when a service depends on a repository,
+Canary initializes the repository before the service and releases the repository's resources after the service has stopped.
+The application need not specify the startup and shutdown order separately.
+
+## Declaring Dependencies
+
+`canary_framework.dep` takes a unit class as its argument. The following `AccountService` declares a dependency of type `AccountRepository`.
 
 ```python
 from canary_framework import Canary, dep
 
 
-class UserService(Canary):
-    database = dep(Database)
-    cache = dep(Cache)
+class AccountRepository(Canary):
+    def find_name(self, account_id: int) -> str | None:
+        return {1: "Ada"}.get(account_id)
+
+
+class AccountService(Canary):
+    repository = dep(AccountRepository)
+
+    def name_for(self, account_id: int) -> str | None:
+        return self.repository.find_name(account_id)
 ```
 
-It is a descriptor that resolves to the shared instance from the owner's scope. Four
-properties:
+The service chooses the attribute name `repository`. A static type checker can infer the type of `self.repository`
+from `dep(AccountRepository)`. The service uses the public methods of the repository without consulting an instance registry.
 
-**You choose the attribute name.** The injected name does not come from the dependency's class
-name, so an implementation class can be bound under an abstract name:
+`dep()` returns a Python descriptor. Accessing the attribute through a unit instance retrieves the object registered under the declared type
+in that unit's scope. Attribute access never creates the object. Dependency attributes are read-only. Assigning to `service.repository` raises an `AttributeError`.
 
-```python
-class AlertDispatcher(Canary):
-    sink = dep(LoggingAlertSink)     # self.sink, not self.logging_alert_sink
-```
+!!! note "Types at runtime"
+    Python evaluates `dep(AccountRepository)` when it executes the class body. The class must therefore be available at runtime.
+    Importing it only under `if TYPE_CHECKING:` is insufficient. Passing a class that does not extend `Canary` immediately raises a `DeclarationError`.
 
-**The type is inferred.** `dep()` is typed to return an instance of what it is given, so
-`database` has type `Database` with no extra annotation. Type checkers and IDEs see it.
+## Dependency Resolution {#resolution}
 
-**A subclass can replace a dependency.** Dependencies resolve by attribute name, as hooks do:
-write another `dep()` under the same name in a subclass and the base class's is replaced — the
-type it named is neither constructed nor started.
+When an application starts with `AccountService` as its root, Canary resolves dependencies as follows.
 
-```python
-class Importer(Canary):
-    queue = dep(Queue)
+1. The root's `init()` method initiates graph construction. Canary reads the declarations of each unit and follows its dependencies
+   to discover all reachable types. For a supplied instance, Canary reads the declarations of its actual class.
+2. Canary checks for circular dependencies, unreachable replacements, and incompatible lifecycle phases before invoking the first lifecycle callback.
+3. Canary constructs the remaining units and invokes their initialization callbacks in dependency order.
+   An `@init` method on `AccountService` can access the initialized repository through `self.repository`.
 
+Accessing a dependency in the constructor raises a `LifecycleError`. Establishing a scope with `scope_of(service)` alone does not trigger resolution.
+All reachable dependencies participate in the lifecycle, even if no business method reads a particular attribute.
+A single unit can [manage a collection of resources](patterns.md#dynamic) whose size is known only at runtime.
 
-class BulkImporter(Importer):
-    queue = dep(BulkQueue)          # depends on BulkQueue only, no longer on Queue
-```
+## Unit Scope {#sharing}
 
-Override the name with something that is not a `dep()` — `queue = None` — and the dependency
-is dropped.
+A `Scope` defines the extent to which instances are shared. Within a scope, all dependencies declared with the same type refer to one instance.
+Each root has a separate scope, even if several roots run in the same process or on the same event loop.
 
-**The declaration never needs evaluating.** The descriptor holds the class object itself, not
-a name, so it is unaffected by `from __future__ import annotations`, `if TYPE_CHECKING`, or
-class definitions inside a function.
-
-## Only units may be dependencies
-
-```python
-class Plain: ...
-
-
-class Broken(Canary):
-    thing = dep(Plain)
-```
-
-```
-DeclarationError: dep(<class '__main__.Plain'>): not a Canary subclass
-```
-
-The check happens while the class body is evaluated, so the error points at the `dep(...)`
-line. Type checkers reject it as well, because `dep()`'s type parameter is bound to `Canary`.
-
-## When dependencies become available
-
-Dependencies exist from `@init` onward, not in `__init__`:
-
-```python
-class Broken(Canary):
-    config = dep(Config)
-
-    def __init__(self) -> None:
-        print(self.config)      # LifecycleError
-```
-
-```
-LifecycleError: Broken.config is unavailable before the lifecycle begins.
-Dependencies exist from @init onward, not in __init__.
-```
-
-## Scopes: one scope is one graph
-
-A `Scope` holds the state shared by one run. Calling `scope_of(root)` or driving an unattached
-unit establishes it as the root. Reading `dep` never constructs a unit. During initialization
-the scheduler claims reachable replacements and constructs the remaining units in dependency
-order. Creating the scope alone does not make dependencies available.
-
-### How many copies of the configuration? {#sharing}
-
-Both `Left` and `Right` declare `dep(Config)`. Construct a second `Root` and you have four
-paths to a configuration object. Compare identity with `is` so equal values cannot fool us.
+The repositories in the following example use different attribute names for the same `DataSource` type.
 
 <!-- verify -->
 ```python title="scope.py"
 import asyncio
 
-from canary_framework import Canary, dep
+from canary_framework import Canary, dep, deps_of, scope_of
 
 
-class Config(Canary):
+class DataSource(Canary):
     pass
 
 
-class Left(Canary):
-    config = dep(Config)
+class AccountRepository(Canary):
+    source = dep(DataSource)
 
 
-class Right(Canary):
-    config = dep(Config)
+class AuditRepository(Canary):
+    database = dep(DataSource)
 
 
-class Root(Canary):
-    left = dep(Left)
-    right = dep(Right)
+class Application(Canary):
+    accounts = dep(AccountRepository)
+    audit = dep(AuditRepository)
 
 
-async def main():
-    async with Root() as a, Root() as b:
-        print("same root:", a.left.config is a.right.config)
-        print("two roots:", a.left.config is b.left.config)
+async def main() -> None:
+    print(deps_of(AccountRepository) == (DataSource,))
+    async with Application() as first, Application() as second:
+        source = first.accounts.source
+        print(source is first.audit.database)
+        print(source is scope_of(first).instances[DataSource])
+        print(source is second.accounts.source)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
 ```text title="python scope.py"
-same root: True
-two roots: False
+True
+True
+True
+False
 ```
 
-Four paths lead to two instances. Both branches of `a` share one configuration and `b` gets
-its own. With a pool, this avoids opening a second pool inside one graph. Tests can each
-start a separate root. Even on the same event loop, those roots keep their pools separate.
+`deps_of()` returns direct dependencies from the class definition. `scope_of(first).instances` contains the actual objects for this run.
+The first expression checks the declaration. The next two confirm that both repositories refer to the registered data source.
+The last expression shows that the second root uses a separate instance.
 
-Using the type as a key has a cost. Naming two `dep(Database)` attributes `primary` and
-`replica` gives you the same instance twice. For a fixed pair, declare [two subclasses](patterns.md#several-instances-of-one-kind).
-For a dynamic number of tenants, one unit can own and close a collection of pools keyed by tenant.
+Scope also determines what state belongs on a unit. A connection pool is typically shared across an application.
+Request identifiers, transactions, and borrowed connections have shorter lifetimes and belong in an [execution context](context.md).
+Sharing a unit does not serialize calls to its methods.
 
-Try the next fragment inside `async with`, replacing `root` with `a`.
+## Replacing Dependencies {#replace}
 
-Use `scope_of()` to inspect a scope:
+A subclass can change an individual dependency declaration. A scope can also supply an instance for a declared dependency type.
+The two mechanisms differ in which consumers they affect.
+
+### Overriding an Inherited Declaration
+
+The following definitions extend the preceding example and change the data source used by `ReportingRepository` alone.
 
 ```python
-from canary_framework import scope_of, start
+class ReadOnlyDataSource(DataSource):
+    pass
 
-scope = scope_of(root)
-scope.instances          # type -> instance
-scope.entered(start)   # type -> unit that entered start, dependencies first
+
+class ReportingRepository(AccountRepository):
+    source = dep(ReadOnlyDataSource)
 ```
 
-## Cycles
+A unit inherits dependency declarations by attribute name. `ReportingRepository` depends only on `ReadOnlyDataSource`,
+while `AuditRepository` still depends on `DataSource`. The subclass and its base class are distinct dependency keys.
+Overriding `source` with a regular attribute removes the dependency declaration.
+
+### Supplying an Instance Within a Scope
+
+`Scope.provide()` can replace every dependency with the same declared type. The following example retains the original `Application` definition.
 
 ```python
-class A(Canary): ...
-
-
-class B(Canary):
-    a = dep(A)
-
-
-A.b = dep(B)
+async def run_with_replica() -> None:
+    app = Application()
+    replica = ReadOnlyDataSource()
+    scope = scope_of(app)
+    scope.provide(DataSource, replica)
+    async with app:
+        assert app.accounts.source is replica
+        assert app.audit.database is replica
+        assert scope.key_of(replica) is DataSource
+        assert scope.resolve(DataSource) is ReadOnlyDataSource
 ```
 
-```
-CircularDependencyError: circular dependency: A -> B -> A
+`DataSource` remains the key used for lookup. `ReadOnlyDataSource` determines the actual dependencies and callbacks of the instance.
+An explicit `dep(ReadOnlyDataSource)` still resolves under its own type.
+
+Register each key once and each instance under a single key. Supply instances before initialization.
+If replacing a higher-level unit makes a registered dependency unreachable, initialization fails with a `DeclarationError`.
+See [Testing](extensions/test.md#running) for examples in tests.
+
+## Circular Dependencies {#cycles}
+
+If a unit depends on itself directly or indirectly, no initialization order can satisfy all dependencies.
+Dependencies introduced by replacements participate in cycle detection. The following example adds a data source requiring the audit repository to the definitions in `scope.py`.
+
+```python
+class AuditedDataSource(DataSource):
+    audit = dep(AuditRepository)
+
+
+async def initialize() -> None:
+    app = Application()
+    scope_of(app).provide(DataSource, AuditedDataSource())
+    await app.init()
 ```
 
-The dependency graph is built before any hook runs, so a cycle is reported before anything
-starts — even units on unrelated branches. The exception carries the path that reaches it. Cycles are hard to write in practice: `dep(B)`
-is evaluated in the class body, so `B` must already exist and a direct mutual dependency cannot
-be expressed.
+```text
+CircularDependencyError: circular dependency: Application -> AccountRepository -> DataSource -> AuditRepository -> DataSource
+```
+
+`AuditRepository` requires a `DataSource`, and the replacement data source in turn requires `AuditRepository`.
+The exception's `cycle` attribute contains the path of types from the root to the repeated node.
+The declaration prevents initialization even if the application never calls an audit method.
+
+One way to resolve the cycle is to move the auditing operation into a service that uses both the data source and the audit repository.
+The data source can then initialize independently, and tests can exercise the auditing policy separately from data access.

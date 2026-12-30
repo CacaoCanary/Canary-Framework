@@ -31,11 +31,11 @@
       <div class="md-header__ellipsis"><div data-md-component="header-topic"></div></div>
     </div>
     {% set location = page.url.strip('/').split('/')[-1] if page else '' %}
-    {% set guide = ['quickstart', 'dependency-injection', 'lifecycle', 'context', 'canary', 'logging', 'patterns', 'why-canary'] %}
+    {% set guide = ['overview', 'web-service', 'fastapi', 'config', 'test', 'quickstart', 'dependency-injection', 'lifecycle', 'context', 'canary', 'logging', 'patterns', 'why-canary'] %}
     {% set web = ['app', 'server', 'injection', 'middleware', 'http', 'openapi', 'observability'] %}
     <div class="cf-menu">
       {% for title,path,key in [
-        ('指南' if zh else 'Guide','quickstart/','guide'),
+        ('参考文档' if zh else 'Reference','overview/','guide'),
         ('Web','extensions/app/','web'),
         ('Cloud','extensions/client/','client'),
         ('API','api-reference/','api-reference'),

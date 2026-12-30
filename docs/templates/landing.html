@@ -14,7 +14,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v17m-7-7 7 7 7-7"/></svg>
           {{ '滚动探索' if zh else 'Scroll to explore' }}
         </button>
-        <a href="{{ link('quickstart/') }}" class="cf-enter">
+        <a href="{{ link('overview/') }}" class="cf-enter">
           {{ '进入文档' if zh else 'Read the docs' }}
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg>
         </a>
@@ -44,15 +44,15 @@
         <img src="{{ 'assets/canary.svg' | url }}" alt="" width="82" height="82">
         <h1>Canary Framework</h1>
         <p class="cf-tagline">
-          {% if zh %}在 Python 类上声明依赖，Canary 负责按序启动、逆序释放。
-          {% else %}Declare dependencies on your Python classes. Canary starts dependencies first and stops them last.{% endif %}
+          {% if zh %}面向 Python 异步应用的依赖注入与资源生命周期管理。
+          {% else %}Dependency injection and resource lifecycle management for asynchronous Python applications.{% endif %}
         </p>
         <div class="cf-actions">
           <button class="cf-install" type="button" data-install aria-label="{{ '复制安装命令' if zh else 'Copy install command' }}">
             <span aria-hidden="true">$</span><code>pip install canary-framework</code>
             <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v7q0 1 1 1"/></svg><small role="status"></small>
           </button>
-          <a href="{{ link('quickstart/') }}" class="cf-start">{{ '进入文档' if zh else 'Read the docs' }} <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
+          <a href="{{ link('overview/') }}" class="cf-start">{{ '进入文档' if zh else 'Read the docs' }} <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></a>
         </div>
         <div class="cf-meta">Python 3.12+ <i></i> {{ '核心零依赖' if zh else 'Zero-dependency core' }} <i></i> <a href="{{ config.repo_url }}/blob/main/LICENSE" rel="license">Apache 2.0</a></div>
       </div>
