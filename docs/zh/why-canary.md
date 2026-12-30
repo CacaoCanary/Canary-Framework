@@ -19,8 +19,7 @@ uv run --python 3.13 benchmarks/comparison.py
 - **异步服务、守护进程与后台任务**，其中长寿命对象持有资源——连接池、客户端、后台任务——
   需要按依赖顺序启动与关闭。
 - **启动与关闭是对象自身的一部分。** 单元自带 `@start` / `@stop` 钩子；能并发的部分并发启动，
-  启动失败时回收已获取的资源，`stop()` 之后可以再次启动。增加阶段只需一行：
-  `Phase("migrate", after=init)`。
+  启动失败时回收已获取的资源，下次运行创建新根。用 `target` 选择[自定义阶段](lifecycle.md#custom-phases)。
 - **用带类型的属性代替查找。** 对类型检查器来说 `self.db` 就是 `Database`，不需要调用容器，
   也不需要重复写注解。
 - **Web 应用中的请求级资源。** 将连接池放在应用图里，用 [`Inject`](extensions/injection.md)

@@ -15,7 +15,7 @@ from time import perf_counter, time
 from typing import Any
 from uuid import uuid4
 
-from canary_framework.core import Canary, init, scope_of, start
+from canary_framework.core import Canary, init, scope_of
 from canary_framework.web import REQUEST_ID
 from canary_framework.web.asgi import Application, connection_context, dispatch
 from canary_framework.web.asgi.app.http import Response
@@ -114,15 +114,14 @@ class Monitor(Canary):
         if not self._managed or not self._accepting:
             return False
         scope = scope_of(self)
-        track = scope.track(scope.key_of(self), start)
-        if not track.accepting:
+        if not scope.accepting(self):
             return False
         try:
             async with asyncio.timeout(self.check_timeout):
                 healthy = await asyncio.gather(*(self._check(check) for check in self._checks))
         except TimeoutError:
             return False
-        return track.accepting and self._accepting and all(healthy)
+        return scope.accepting(self) and self._accepting and all(healthy)
 
     @staticmethod
     async def _check(check: _Check) -> bool:
@@ -301,17 +300,8 @@ class Monitor(Canary):
             }
             for cls, deps in scope.graph.items()
         ]
-        for (cls, phase), track in scope.tracks.items():
-            if cls in ids:
-                units[ids[cls]]["phases"][phase] = {
-                    "state": track.state.name.lower(),
-                    "active_contexts": track.users.count if track.users else 0,
-                    "draining": track.draining,
-                    "enter_result": track.enter_result,
-                    "enter_seconds": track.enter_seconds,
-                    "leave_result": track.leave_result,
-                    "leave_seconds": track.leave_seconds,
-                }
+        for cls, phase, result in scope.phase_results():
+            units[ids[cls]]["phases"][phase] = result
         return units
 
     def management(self, *, graph: bool = False) -> Application:

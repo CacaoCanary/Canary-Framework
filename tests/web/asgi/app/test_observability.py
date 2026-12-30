@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from canary_framework import Canary, Phase, dep, enter, init, leave, start, stop
+from canary_framework import Canary, Phase, dep, init, start, stop
 from canary_framework.web.asgi import Application
 from canary_framework.web.asgi.app import App, Monitor, Request, RequestEvent, get, request_id
 from canary_framework.web.asgi.server import Server
@@ -114,7 +114,7 @@ async def test_readiness_failure_is_private_and_checks_are_bounded() -> None:
             assert not await monitor.ready()
 
 
-async def test_draining_during_probe_and_restart() -> None:
+async def test_draining_during_probe_and_fresh_graph() -> None:
     monitor = Monitor()
     called = asyncio.Event()
     finish = asyncio.Event()
@@ -131,21 +131,23 @@ async def test_draining_during_probe_and_restart() -> None:
         monitor.set_ready(False)
         finish.set()
         assert not await probe
-    async with monitor:
+    assert not await monitor.ready()
+    async with Monitor() as monitor:
+        monitor.set_ready(False)
         assert not await monitor.ready()
         monitor.set_ready(True)
         assert await monitor.ready()
 
 
 async def test_snapshot_exposes_only_declarations_and_phase_results() -> None:
-    class Process(Canary):
+    run = Phase("serve", after=start, leave=Phase("drain"))
+
+    class Process(Canary, target=run):
         monitor = dep(Monitor)
         secret = "sensitive-value"
 
-    run = Phase("serve", after=start, leave=Phase("drain"))
     async with Process() as process:
         monitor = process.monitor
-        await enter(process, run)
         async with client(monitor.management(graph=True)) as http:
             graph = (await http.get("/management/graph")).json()
             assert graph == {
@@ -162,14 +164,14 @@ async def test_snapshot_exposes_only_declarations_and_phase_results() -> None:
             assert phase["state"] == "entered" and phase["enter_result"] == "ok"
             assert phase["enter_seconds"] >= 0
             assert phase["leave_seconds"] is None
-        await leave(process, run)
+        await process.stop()
         phase = monitor.snapshot()[1]["phases"]["serve"]
-        assert phase["state"] == "idle" and phase["leave_result"] == "ok"
+        assert phase["state"] == "finished" and phase["leave_result"] == "ok"
         assert phase["leave_seconds"] >= 0
-    assert monitor.snapshot()[0]["phases"]["start"]["state"] == "idle"
+    assert monitor.snapshot()[0]["phases"]["start"]["state"] == "finished"
 
 
-async def test_blocked_dependency_failure_rollback_and_retry() -> None:
+async def test_blocked_dependency_failure_rollback_and_fresh_graph() -> None:
     class Database(Canary):
         unavailable = True
 
@@ -194,14 +196,14 @@ async def test_blocked_dependency_failure_rollback_and_retry() -> None:
     snapshot = root.monitor.snapshot()
     assert "secret" not in repr(snapshot)
     phase = snapshot[1]["phases"]["start"]
-    assert phase["state"] == "idle"
+    assert phase["state"] == "finished"
     assert phase["enter_result"] == phase["leave_result"] == "failed"
     assert phase["enter_seconds"] >= 0 and phase["leave_seconds"] >= 0
     blocked = snapshot[2]["phases"]["start"]
     assert blocked["enter_result"] == "blocked" and blocked["enter_seconds"] is None
     assert blocked["leave_result"] is None
-    root.db.unavailable = False
-    async with root:
+    Database.unavailable = False
+    async with Root() as root:
         phase = root.monitor.snapshot()[1]["phases"]["start"]
         assert phase["enter_result"] == "ok" and phase["leave_result"] is None
 

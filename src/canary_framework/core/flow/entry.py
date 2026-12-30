@@ -1,6 +1,6 @@
 """The work that continues after a phase is ready.
 
-一次进入的就绪由 enter 报告。仅在钩子显式交出持续工作时，才需要单独等它结束。
+宿主完成启动时整张图就绪。仅在钩子显式交出持续工作时，才需要单独等它结束。
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ class Running:
 class Entry:
     """Completion of one unit's work in one particular entry of a phase.
 
-    只观察这一轮、本单元的持续工作。等待它不离开阶段，也不会取消工作。
+    只观察本阶段、本单元的持续工作。等待它不离开阶段，也不会取消工作。
     """
 
     __slots__ = ("_tasks",)
@@ -76,20 +76,18 @@ class Entry:
                     raise error
                 raise LifecycleError("a running task ended during startup")
 
-    async def _finish(self) -> asyncio.CancelledError | None:
+    async def _finish(self) -> None:
         # 离开钩子可以先请求协议层正常退出。剩余工作必须在释放依赖之前结束。
         pending = [task for task in self._tasks if not task.done()]
         for task in pending:
             task.cancel()
-        # 停机被取消时仍须等任务的 finally 完成，调用者重置本轮记录后再传播取消。
-        interrupted = None
+        # 退出钩子可能在返回前取消自身，取消会在这里才送达。仍要等完所有 finally。
         while pending:
             try:
                 await asyncio.wait(pending)
-                break
-            except asyncio.CancelledError as exc:
-                interrupted = exc
-        return interrupted
+                return
+            except asyncio.CancelledError:
+                continue
 
     def _unreported(self) -> list[Exception]:
         return [

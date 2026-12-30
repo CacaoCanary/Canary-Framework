@@ -122,8 +122,7 @@ asyncio.run(main())
 
 Here the root controls readiness so that both ports must start listening first. To drain traffic,
 call `monitor.set_ready(False)`, wait for upstream traffic to stop, then shut down. The switch
-only affects readiness. The application decides whether to accept new work. The setting persists
-across restarts.
+only affects readiness. The application decides whether to accept new work. Each new instance has its own setting.
 
 | GET or HEAD | Behaviour |
 |---|---|

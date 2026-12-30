@@ -165,10 +165,9 @@ async def test_two_apps_on_one_path_fail_the_start() -> None:
     assert events == ["db start", "api start", "api stop", "db stop"]
 
 
-async def test_the_gateway_can_be_restarted() -> None:
-    gateway = Gateway()
+async def test_fresh_gateways_serve_independently() -> None:
     for _ in range(2):
-        async with gateway, httpx.AsyncClient() as client:
+        async with Gateway() as gateway, httpx.AsyncClient() as client:
             assert (await client.get(_url(gateway, "/metrics"))).status_code == 200
 
 

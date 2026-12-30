@@ -21,9 +21,7 @@ Expand a layer to see its role in startup.
     The host only needs these public actions.
 
 ??? abstract "flow · Execution and cleanup"
-    `Scope` holds instances and phase state. `graph` checks for cycles before hooks run.
-    `enter` waits for prerequisites and `leave` checks for remaining users. This layer
-    decides when your methods run.
+    `Scope` owns the instances and graph progress. The compiler validates the plan and the scheduler follows its stages in both directions.
 
 ??? abstract "meta · Declarations and inspection"
     `@start` marks a method. `dep()` returns a descriptor holding a type. A walk through
@@ -62,8 +60,11 @@ For each change, identify who owns the resource, who observes the outcome and wh
 | Two requests share a pool and a redirect targets another origin | Bindings stay isolated. Forwarding rejects the cross-origin send. Network timeouts can only shrink. | `tests/web/test_client.py` and `test_downstream.py` |
 | Client disconnects halfway through an upload after the first response chunk | Both unread and partially read uploads close the response and release resources with `ClientDisconnect`. An expired explicit borrow raises `TimeoutError`. | `tests/web/asgi/server/test_protocol.py` and `app/test_http.py` |
 | An endpoint and a nested provider validate one field | Both bounds appear in the document. Incompatible interpretations identify both declarations at export. | `tests/web/asgi/app/test_openapi.py` |
-| Listener exits during registration | A direct dependent checks again after its startup hooks and rolls back. The host retains control of already started units. | `tests/web/asgi/server/test_server.py` |
-| Two ongoing tasks on one unit finish at different times | First exit closes local admission. `wait()` waits for both. Old handles keep their original result after restart. | `tests/core/test_entry.py` |
+| A dependency requires a custom stage | The deepest compatible target wins. Conflicts fail before any hook runs. | `tests/core/test_plan.py` |
+| Two units share a resource | Only the root can shut down. Both units exit before the shared resource closes. Re-entry fails. | `tests/core/test_stop.py`, `test_restart.py` |
+| A WebSocket is still receiving during shutdown | The server signals disconnect and waits for the request to finish before releasing the application's custom stage. | `tests/web/asgi/app/test_integration.py` |
+| Listener exits during registration | Direct dependents and stage barriers check ongoing work. A startup failure unwinds the entire graph. | `tests/web/asgi/server/test_server.py` |
+| Two ongoing tasks on one unit finish at different times | First exit closes local admission. `wait()` waits for both. Old handles keep their original result after shutdown. | `tests/core/test_entry.py` |
 | A protocol or dependency is added | The core still imports only the standard library. HTTPX stays in `web.client` and the other web extras install independently. | `tests/test_layering.py` |
 
 Start with a reproducible scenario and its failure outcome. Prefer composition when existing
@@ -106,11 +107,11 @@ that block the same event loop cannot overlap their waits. Read about
 | `core/meta/introspect.py` | One MRO walk reading dependencies and hooks, cached per class |
 | `core/flow/context.py` | Execution admission, bindings, children and cleanup |
 | `core/flow/entry.py` | Ongoing work, per-entry results and task cleanup |
-| `core/flow/scope.py` | `Scope`, each unit's state in each phase, no-argument construction |
-| `core/flow/graph.py` | Building the dependency graph and detecting cycles |
-| `core/flow/invoke.py` | Calling one hook |
-| `core/flow/enter.py` | `enter()`: entering a phase over the graph, dependencies first |
-| `core/flow/leave.py` | `leave()`: leaving a phase over the graph, the unit first |
+| `core/flow/scope.py` | Identity, progress, borrowers and diagnostics |
+| `core/flow/graph.py` | Compile the dependency graph and stage chain, validate declarations |
+| `core/flow/invoke.py` | Call hooks and accept ongoing work |
+| `core/flow/enter.py` | Advance to the initialization barrier or readiness target |
+| `core/flow/leave.py` | Seal admission and unwind the graph |
 | `core/canary.py` | The `Canary` base class and `dep()` |
 
 ## Extensions
@@ -149,15 +150,9 @@ than one depending on the other — that is why `dispatch` lives in `web/asgi`.
 
 ## Why count only the entry unit?
 
-An [execution context](context.md) increments one counter on the entry unit's `start` record.
-Shutdown closes admission and waits for zero. During the wait the unit stays `entered`, so
-existing graph edges protect the pool it uses. Cancelling the wait leaves the unit usable.
-It moves to `leaving` when shutdown hooks begin.
-
-Registration and release each cost O(1) on average regardless of graph size. Writes stay
-local and reads walk at most the nesting depth. Binding maps, resource lists and waiters are
-allocated on demand. Inheriting a reference lets a child task read bindings. Explicitly
-entering a child execution makes the parent wait for it.
+`Context(unit)` increments one counter. Each dependency waits for its consumers on exit, so the existing edges protect the whole path.
+Admission and release take a constant number of lookups plus checks on local ongoing work. Requests never traverse the graph or stage chain.
+Explicit child executions extend the parent lifetime. Copied context variables only allow reading bindings. Cancelling a shutdown wait cannot reopen admission.
 
 ## How a request runs
 
@@ -192,7 +187,8 @@ of a plain class: subclassing, mixins, nesting.
 | Marker | Written by | Read by |
 |---|---|---|
 | `__canary_phases__` | Phase decorators | `introspect` (which methods belong to which phase) |
-| `_canary_scope` | `Scope.adopt` | `Dep.__get__` (where to resolve a dependency) |
+| `__canary_target__` | Unit class keyword `target=` | Plan compiler (minimum stage for readiness) |
+| `_canary_scope` | Scope at registration | `Dep.__get__` (where to resolve a dependency) |
 
 Dependencies are not expressed with a marker at all: a `Dep` is a class attribute, so it holds
 the class object itself rather than a name.
@@ -213,86 +209,42 @@ attributes and methods:
 
 ## The dependency graph
 
-The first time a unit is entered, it joins the scope's dependency graph together with
-everything it depends on. Nodes are the types units are registered under; edges come from
-`dep()` declarations, resolved through `Scope.provide()` substitutions. The graph is static —
-`dep()` is a class-level declaration and substitutions are refused once the lifecycle has begun
-— so it is built once and never changes.
+Consider `Host → Daemon → Worker`. Daemon must enter `serving` after startup, and Worker must stay online through `drain`.
+Only the root calls host methods, so overriding `Daemon.start()` loses the extra step when embedded.
+Declaring `target=serving` makes the requirement travel with Daemon.
 
-Building it is an iterative depth-first walk. A **cycle** is found there, before any hook runs,
-and reported with the path that reaches it. A node joins only after its dependencies have, so
-the graph's insertion order is itself a topological order.
-
-## Unit state
-
-Each unit has one state per phase:
-
-| State | Meaning |
+| Stage | Order |
 |---|---|
-| idle | Not entered, or left |
-| entering | Claimed by an `enter()`: waiting for its dependencies, or running its hooks |
-| entered | Every hook succeeded |
-| failed | Failed or cancelled while entering, and not left yet |
-| leaving | Running its leave hooks — it still uses its dependencies meanwhile |
+| `init` | Worker → Daemon → Host |
+| `start` | Worker → Daemon → Host |
+| `serving` | Worker → Daemon → Host |
+| `drain` | Host → Daemon → Worker |
+| `stop` | Host → Daemon → Worker |
 
-A unit is **in use** while a dependent is entering, entered, failed or leaving. That one
-definition decides both when a unit may be left and whether a dependency may start. Waiting
-still uses futures — a dependent waits on the outcome of its dependency's entering, and a
-second `leave()` of the same unit waits on the first — but what a unit *is* is always read from
-its state, never pieced together.
+`dep` orders units within each stage. To use resources Daemon acquires in `serving`, Host must wait until its own
+`serving` hook or later. Independent branches may overlap within any stage.
 
-### Why the result belongs to one entry
+## Why one root?
 
-A unit can stop and restart. A concurrent stop can reset its `Track` before the waiter
-resumes. `enter()` reads the `Entry` from the future captured for that round, so all waiters
-see the same result. Ordinary hooks share an empty, completed result. Only hooks returning
-`Running` hand over ongoing work. [Readiness and completion](lifecycle.md#entry) determine
-when dependents can start and when observers receive the outcome, respectively.
+Suppose A and B share a pool. If A can stop and restart, the pool can regain a consumer while B shuts down.
+With one root, the set of consumers can only shrink once shutdown begins. The pool waits for A and B once each.
+Separate roots give independent shutdown at the cost of sharing the same pool instance.
 
-## The two rules
+## Progress, results and ownership
 
-**Entering** runs dependencies first. `enter()` claims the idle units the call reaches and gives
-each a task that waits for its dependencies and then runs its hooks, so independent units enter
-concurrently and nothing recurses. A unit another call is already entering is waited on, not
-run again.
+Scope records the completed prefix and whether shutdown has begun. Only the changing stage needs to distinguish
+partial acquisition from local readiness. Cleanup responsibility starts before the first hook. Failure and cancellation
+unwind in the same order. Units blocked before acquisition have no exit hook to run.
 
-**Leaving** runs the unit first. `leave()` skips a unit that is in use and otherwise runs its
-leave hooks; either way it then tries each dependency the same way, concurrently, each in a
-task of its own. A unit that was skipped or idle is passed through once per call; a unit that
-actually left always carries on to its dependencies, since one of them may have just lost its
-last user. The work of one call is therefore proportional to the size of the graph.
+`ready` means the whole graph reached its target. `entry_of(unit, phase)` can observe a local result earlier.
+`Entry.wait()` follows just the ongoing work of that unit and stage. Task completion never restarts the graph.
+Diagnostics retain timings and outcomes without tasks, exceptions or tracebacks. Scheduling never consults them.
 
-The two rules mirror each other on the same graph, and that symmetry is what makes `stop()` a
-unit action like `init()` and `start()`. A phase names the phase that runs when it is left with
-`leave`; `start`'s is `stop`.
+## Algorithmic costs
 
-## Concurrency and failure
+For V units, E dependency edges and P distinct phases, iterative DFS builds the topological order and reverse edges.
+Memoizing depths along predecessor chains and checking the deepest target takes total planning time to O(V + E + P)
+apart from reading declarations. Cycles and conflicts fail before hooks run.
 
-A failure does not cancel other units: every unit finishes on its own. A unit whose dependencies
-did not all enter runs no hooks and fails with the same exception. When the phase has a `leave`,
-a unit that fails or is cancelled leaves at once — without the in-use check, since the
-dependents waiting on it never used it — and then tries its dependencies. So a failed `enter()`
-returns only after everything it brought up has been released, except what other running units
-still use. Without a `leave`, failed units return to idle when the call returns, so it can be
-retried.
-
-The failures are then reduced to the real ones — a failure reached through several paths is
-reported once. Waiting on another unit never cancels it. When the caller cancels `enter()`, the
-same rollback completes before the cancellation propagates; leave errors that a cancellation
-cannot carry go to the event loop's exception handler.
-
-## Invariants
-
-1. Units are always constructed by the framework with no arguments.
-2. One instance per type per scope; two separately constructed roots are two unrelated graphs.
-3. Decorators only declare and never rewrite, so units stay plain classes.
-4. Dependencies exist from `@init` onward.
-5. Every `@init` completes before any `@start` runs.
-6. `stop()` is the single reclamation path, shared by success and failure, and is idempotent.
-   It undoes the `start` records it reclaims, so the graph can start again.
-7. A unit is never stopped while a unit that depends on it is starting, running or stopping.
-   Once eligible to stop, it waits for registered executions to leave.
-8. A failed `start()` returns only after releasing what it brought up.
-9. Cycles are reported before any hook runs.
-10. The framework knows no shells; hosting is either a context manager or the three explicit
-   methods.
+Each scheduled layer costs O(V + E) plus user hooks, task health checks and actual waits.
+The plan and current scheduling layer take O(V + E + P) space. Per-unit stage diagnostics separately take up to O(VP).

@@ -494,6 +494,31 @@ async def test_lifespan_messages_drive_the_graph_when_nothing_else_has(
     assert pool_log == ["pool open", "pool close"]
 
 
+async def test_lifespan_cancellation_closes_only_the_graph_it_owns(pool_log: list[str]) -> None:
+    async def interrupt(app: Pooled) -> None:
+        inbox: asyncio.Queue[dict[str, str]] = asyncio.Queue()
+        started = asyncio.Event()
+
+        async def send(message: Any) -> None:
+            assert message["type"] == "lifespan.startup.complete"
+            started.set()
+
+        inbox.put_nowait({"type": "lifespan.startup"})
+        task = asyncio.create_task(app({"type": "lifespan"}, inbox.get, send))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    async with asyncio.timeout(2):
+        async with Pooled() as app:
+            await interrupt(app)
+            assert pool_log == ["pool open"]
+        assert (await _lifespan(app, "startup"))[0]["type"] == "lifespan.startup.failed"
+        await interrupt(Pooled())
+    assert pool_log == ["pool open", "pool close"] * 2
+
+
 async def test_a_graph_canary_started_is_only_acknowledged(pool_log: list[str]) -> None:
     """已经由 Canary 启动的单元收到 lifespan 消息时只应答：不重复启动，也不替别人回收。"""
     async with running(Pooled) as app:

@@ -1,4 +1,4 @@
-"""同一轮进入的就绪与结束，另由 leave 释放资源。"""
+"""同一轮进入的就绪与结束，退出时释放资源。"""
 
 import asyncio
 
@@ -11,10 +11,8 @@ from canary_framework import (
     Phase,
     Running,
     dep,
-    enter,
     entry_of,
     init,
-    leave,
     start,
     stop,
 )
@@ -54,10 +52,11 @@ async def test_ready_does_not_wait_for_a_dependency_to_finish() -> None:
         entry_of(root.worker)
 
 
-async def test_waiters_share_the_round_but_not_cancellation_or_subsequent_runs() -> None:
+async def test_waiters_share_the_result_but_not_cancellation_or_fresh_instances() -> None:
     unit = Worker()
     await unit.init()
-    first, other = await asyncio.gather(enter(unit, start), enter(unit, start))
+    await asyncio.gather(unit.start(), unit.start())
+    first, other = entry_of(unit), entry_of(unit)
     assert first is other is entry_of(unit)
     watcher = asyncio.create_task(first.wait())
     await asyncio.sleep(0)
@@ -69,8 +68,8 @@ async def test_waiters_share_the_round_but_not_cancellation_or_subsequent_runs()
     await other.wait()
     await unit.stop()
 
-    async with unit:
-        again = entry_of(unit)
+    async with Worker() as fresh:
+        again = entry_of(fresh)
         await first.wait()
         assert first.done() and not again.done()
     with pytest.raises(asyncio.CancelledError):
@@ -85,18 +84,21 @@ async def test_concurrent_leave_does_not_erase_the_enter_result() -> None:
         async def load(self) -> Running:
             began.set()
             await ready.wait()
-            return Running(asyncio.Event().wait())
+            self.task = asyncio.create_task(asyncio.Event().wait())
+            return Running(self.task)
 
     unit = Slow()
     await unit.init()
-    entering = asyncio.create_task(enter(unit, start))
+    entering = asyncio.create_task(unit.start())
     await began.wait()
     stopping = asyncio.create_task(unit.stop())
     await asyncio.sleep(0)
     ready.set()
     await stopping
-    with pytest.raises(asyncio.CancelledError):
-        await (await entering).wait()
+    await entering
+    with pytest.raises(LifecycleError):
+        entry_of(unit)
+    assert unit.task.cancelled()
 
 
 async def test_first_exit_closes_admission_but_wait_collects_all_failures() -> None:
@@ -185,7 +187,8 @@ async def test_cancelling_shutdown_does_not_abandon_finalizers() -> None:
 
     unit = Slow()
     await unit.init()
-    entry = await enter(unit, start)
+    await unit.start()
+    entry = entry_of(unit)
     stopping = asyncio.create_task(unit.stop())
     await finishing.wait()
     stopping.cancel()
@@ -195,27 +198,26 @@ async def test_cancelling_shutdown_does_not_abandon_finalizers() -> None:
     with pytest.raises(asyncio.CancelledError):
         await stopping
     assert entry.done()
-    async with unit:
-        assert not entry_of(unit).done()
+    with pytest.raises(LifecycleError):
+        await unit.start()
 
 
 async def test_custom_phase_has_its_own_entry() -> None:
     resign = Phase("resign")
     leader = Phase("leader", after=start, leave=resign)
 
-    class Node(Canary):
+    class Node(Canary, target=leader):
         @leader
         def elect(self) -> Running:
             return Running(asyncio.Event().wait())
 
     async with Node() as unit:
-        current = await enter(unit, leader)
+        current = entry_of(unit, leader)
         assert current is entry_of(unit, leader)
         assert not current.done() and entry_of(unit).done()
-        await leave(unit, leader)
-        assert current.done()
-        again = await enter(unit, leader)
-    assert again.done()
+    assert current.done()
+    with pytest.raises(LifecycleError):
+        entry_of(unit, leader)
 
 
 async def test_running_requires_an_owner_with_a_leave_phase() -> None:

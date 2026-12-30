@@ -177,22 +177,23 @@ async def test_a_port_in_use_fails_the_start_and_reclaims_what_started() -> None
     assert events == ["db start", "db stop"]
 
 
-async def test_it_can_be_restarted() -> None:
+async def test_it_cannot_be_restarted() -> None:
     server = Hello()
-    for _ in range(2):
-        async with server, httpx.AsyncClient() as client:
-            assert (await client.get(_url(server))).text == "hello /"
+    async with server, httpx.AsyncClient() as client:
+        assert (await client.get(_url(server))).text == "hello /"
+    with pytest.raises(LifecycleError):
+        await server.start()
 
 
-async def test_a_port_given_by_the_system_is_asked_for_again_on_restart() -> None:
-    """``port = 0`` 的服务器停止后还原成 0：重启不会去绑上次分到、可能已被占用的端口。"""
+async def test_a_port_given_by_the_system_is_asked_for_for_a_fresh_root() -> None:
+    """``port = 0`` 的服务器停止后还原成 0：新实例不会去绑上次分到、可能已被占用的端口。"""
     server = Hello()
     async with server:
         first = server.port
         assert first != 0
     assert server.port == 0
     with socket.create_server(("127.0.0.1", first)):  # 上次的端口被别人占了
-        async with server, httpx.AsyncClient() as client:
+        async with Hello() as server, httpx.AsyncClient() as client:
             assert server.port not in (0, first)
             assert (await client.get(_url(server))).text == "hello /"
     assert server.port == 0

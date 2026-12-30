@@ -79,7 +79,7 @@ their native types. Canary adds no retries.
 
 ## Pool and request ownership
 
-- The default `build()` creates a fresh `httpx.AsyncClient` on each `@start`. Set `base_url`,
+- The default `build()` creates a fresh `httpx.AsyncClient` in `@start`. Set `base_url`,
   `timeout` and `limits` on the class or read settings from dependencies in `@init`.
   Starting the unit does not probe the peer.
 - The read-only `http` property returns the native client. Access before startup or after

@@ -16,7 +16,6 @@ from canary_framework.core import (
     LifecycleError,
     init,
     scope_of,
-    start,
 )
 from canary_framework.web import BUDGET_HEADER, MAX_BUDGET_MS
 from canary_framework.web.asgi import Application, connection_context
@@ -140,26 +139,34 @@ class App(Canary):
         owns = False
         message = await receive()
         if message["type"] == "lifespan.startup":
-            owns = type(self) not in scope_of(self).entered(start)
-            if owns:
-                try:
+            lifetime = scope_of(self)
+            owns = lifetime.root is self and not lifetime.ready
+            try:
+                if lifetime.closing:
+                    raise LifecycleError("this application has already shut down")
+                if owns:
                     await self.__aenter__()
-                except Exception as exc:
-                    _log.error("%s failed to start", type(self).__name__, exc_info=exc)
-                    failure = f"{type(exc).__name__}: {exc}"
-                    await send({"type": "lifespan.startup.failed", "message": failure})
-                    return
-            await send({"type": "lifespan.startup.complete"})
-            message = await receive()
+            except Exception as exc:
+                _log.error("%s failed to start", type(self).__name__, exc_info=exc)
+                failure = f"{type(exc).__name__}: {exc}"
+                await send({"type": "lifespan.startup.failed", "message": failure})
+                return
+            try:
+                await send({"type": "lifespan.startup.complete"})
+                message = await receive()
+            except BaseException as exc:
+                if owns:
+                    await self.__aexit__(type(exc), exc, exc.__traceback__)
+                raise
+        if owns:
+            try:
+                await self.__aexit__(None, None, None)
+            except Exception as exc:
+                _log.error("%s failed to stop", type(self).__name__, exc_info=exc)
+                failure = f"{type(exc).__name__}: {exc}"
+                await send({"type": "lifespan.shutdown.failed", "message": failure})
+                return
         if message["type"] == "lifespan.shutdown":
-            if owns:
-                try:
-                    await self.stop()
-                except Exception as exc:
-                    _log.error("%s failed to stop", type(self).__name__, exc_info=exc)
-                    failure = f"{type(exc).__name__}: {exc}"
-                    await send({"type": "lifespan.shutdown.failed", "message": failure})
-                    return
             await send({"type": "lifespan.shutdown.complete"})
 
     @init

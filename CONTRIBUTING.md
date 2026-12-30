@@ -103,9 +103,9 @@ type(optional-scope)!: summary
 | `docs` | 文档 / Documentation | `documentation` |
 | `refactor` / `test` / `build` / `ci` / `chore` / `revert` | 其他 / Other | `maintenance` |
 
-`!` 表示破坏性变更，会额外打上 `breaking`。面向 1.x 的 PR 必须保持核心的稳定公开 API 兼容。
+`!` 表示破坏性变更，会额外打上 `breaking`。面向 2.x 的 PR 必须保持核心的稳定公开 API 兼容。
 暂行扩展包的 API 可在次版本中调整，详见[版本与兼容性](https://cacaocanary.github.io/Canary-Framework/zh/versioning/)。
-`!` marks a breaking change and adds `breaking`. PRs for 1.x must preserve the stable public API
+`!` marks a breaking change and adds `breaking`. PRs for 2.x must preserve the stable public API
 of the core. Provisional extension APIs may change in minor releases. See the
 [compatibility policy](https://cacaocanary.github.io/Canary-Framework/versioning/).
 

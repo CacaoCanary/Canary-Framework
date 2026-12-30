@@ -80,15 +80,11 @@ disconnected
 completed it. One unit runs one phase exactly once no matter how many units depend on it, and
 independent units enter concurrently.
 
-**Releasing** runs the unit first: stopping a unit stops it — unless something still uses it —
-then tries its dependencies the same way, so what nothing else uses goes down with it. A failed
-`start()` releases what it brought up before it raises.
+**Releasing** runs consumers before dependencies. One root drives the whole graph once.
+A failed startup releases partially acquired resources before raising. To run again, create a fresh root.
 
-Both run on the dependency graph, built before any hook runs — which is also where cycles are
-caught.
-
-`init` / `start` / `stop` are three names for these two rules. Adding a fourth phase is one
-line: `Phase("migrate", after=init)`.
+The root checks the plan before any hook runs. Declare `class Service(Canary, target=serving)`
+to require an additional [stage](docs/en/lifecycle.md#custom-phases), even inside another graph.
 
 ## Highlights
 
@@ -97,8 +93,8 @@ line: `Phase("migrate", after=init)`.
 - **Plain classes.** Decorators only mark methods; units stay subclassable, mixable, nestable,
   and lifecycle methods can be overridden with `super()`.
 - **Failure paths are part of the design.** A failing `start()` releases what it started; `stop()`
-  is the single reclamation path, shared by success and failure, and is idempotent. A stopped
-  graph starts again; a failed enter can be retried.
+  is the single reclamation path, shared by success and failure, and is idempotent. Each new run
+  creates a fresh graph.
 - **Test doubles without mocks.** `scope_of(service).provide(Database, FakeDatabase())` swaps a
   dependency across the whole graph, and the double runs its own lifecycle.
 - **[Readiness and completion](docs/en/lifecycle.md#entry).** A start hook can return
@@ -113,9 +109,15 @@ line: `Phase("migrate", after=init)`.
 The core knows nothing about shells — HTTP, CLI, schedulers and consumers are all yours:
 
 ```python
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 
@@ -180,8 +182,8 @@ minor releases preserve the stable public API of the core. Removals happen only 
 releases, after at least one minor release with a deprecation warning. Extension APIs are
 provisional and may change in a minor release.
 
-If you're upgrading from 1.0 and call the engine directly, check the
-[two breaking changes in 1.1](https://cacaocanary.github.io/Canary-Framework/whats-new-1.1/).
+**2.0 exception.** This transition skips the advance warning release. See the
+[1.x → 2.0 migration guide](docs/en/whats-new.md) before upgrading.
 
 ## Documentation
 
@@ -190,7 +192,7 @@ If you're upgrading from 1.0 and call the engine directly, check the
   FastAPI `Depends`
 - [Documentation](https://cacaocanary.github.io/Canary-Framework/) —
   [quickstart](https://cacaocanary.github.io/Canary-Framework/quickstart/),
-  [What's new in 1.4](https://cacaocanary.github.io/Canary-Framework/whats-new/),
+  [What's new in 2.0](https://cacaocanary.github.io/Canary-Framework/whats-new/),
   [patterns](https://cacaocanary.github.io/Canary-Framework/patterns/),
   [upgrading from 0.9.x](https://cacaocanary.github.io/Canary-Framework/upgrading-from-0.9/)
 

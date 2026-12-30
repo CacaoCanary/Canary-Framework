@@ -12,10 +12,11 @@ from collections.abc import Callable
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.entry import Entry, Running
-from canary_framework.core.flow.scope import Track
+from canary_framework.core.flow.scope import Scope
+from canary_framework.core.meta.phase import Phase
 
 
-async def invoke(hook: Callable[[], object], owner: Track | None = None) -> None:
+async def invoke(hook: Callable[[], object], scope: Scope, key: type, phase: Phase) -> None:
     """Run *hook*, awaiting the result when it is awaitable.
 
     调用 *hook*，返回值可等待时 ``await`` 它。
@@ -30,13 +31,14 @@ async def invoke(hook: Callable[[], object], owner: Track | None = None) -> None
         work is asyncio.current_task() or work.get_loop() is not asyncio.get_running_loop()
     ):
         raise LifecycleError("Running needs a separate task on this event loop")
-    if owner is None:
+    if phase.leave is None:
         if isinstance(work, asyncio.Task):
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
         else:
             work.close()
         raise LifecycleError("Running requires an entering phase with a leave phase")
-    if owner.entry is None:
-        owner.entry = Entry()
-    owner.entry._add(work)
+    entries = scope._entries.setdefault(key, {})
+    if phase not in entries:
+        entries[phase] = Entry()
+    entries[phase]._add(work)

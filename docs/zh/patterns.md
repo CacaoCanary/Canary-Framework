@@ -116,7 +116,7 @@ class ReportService(Canary):
 
 ## 执行到一半失败的钩子
 
-执行到一半抛出的 `@start` 会立即运行本单元的 `@stop`，`start()` 随后释放它启动的依赖。
+`@start` 执行到一半抛错时，内核等待同层的独立分支完成，再按依赖逆序回收。这个单元也会执行 `@stop`。
 `@stop` 应只释放实际获取到的资源——上例中 `pool` 默认为 `None` 正是为此。
 
 ## 钩子里的阻塞操作 {#blocking-work-in-hooks}
@@ -146,8 +146,7 @@ except TimeoutError:
     log.warning("shutdown timed out")
 ```
 
-到期时正在执行的钩子被取消，不会重试。还没轮到的单元仍持有它获取的东西，再调用一次 `stop()`
-会从那里继续回收。
+停机发起者超时会打断当时正在执行的退出钩子。内核继续排空并收回其余资源，再次调用 `stop()` 可等待同一次清理。
 
 ## 分两步停机 {#two-step-shutdown}
 
@@ -158,7 +157,7 @@ except TimeoutError:
 ```python title="shutdown.py"
 import asyncio
 
-from canary_framework import Canary, Phase, dep, enter, leave, start, stop
+from canary_framework import Canary, Phase, dep, start, stop
 
 drain = Phase("drain")
 serving = Phase("serving", after=start, leave=drain)
@@ -179,12 +178,8 @@ class Worker(Canary):
         print("worker stopped")
 
 
-class Daemon(Canary):
+class Daemon(Canary, target=serving):
     worker = dep(Worker)
-
-    async def start(self):
-        await super().start()
-        await enter(self, serving)
 
     @serving
     def accept(self):
@@ -199,16 +194,14 @@ class Daemon(Canary):
         self.accepting = False
         print("gate closed")
 
-    async def stop(self):
-        try:
-            await leave(self, serving)
-        finally:
-            await super().stop()
+
+class Host(Canary):
+    daemon = dep(Daemon)
 
 
 async def main():
-    async with Daemon() as daemon:
-        daemon.submit(lambda: asyncio.sleep(0.01))
+    async with Host() as host:
+        host.daemon.submit(lambda: asyncio.sleep(0.01))
         print("job accepted")
 
 
@@ -222,13 +215,9 @@ worker drained
 worker stopped
 ```
 
-先看 `gate closed` 和 `worker drained` 的顺序。`leave(self, serving)` 先调用
-`Daemon.refuse` 阻止提交，再调用 `Worker.finish` 等待任务。此时 `start` 阶段仍然有效，
-任务可以继续使用依赖。`super().stop()` 最后才关闭工作单元。若只在 `@stop` 里取消任务，
-刚接下的工作可能丢失。
-
-例子只提交一个短任务。常驻进程要移除已完成的任务、处理任务异常并设置排空期限，
-否则慢任务会一直推迟停机。
+`Host` 只声明了一个依赖。内核从 `Daemon` 读出 `serving` 目标，等全图 `start` 成功后才开始接单。
+退出时 `Daemon.refuse` 先关闸，`Worker.finish` 随后排空。在所有 `drain` 完成前，`start` 获取的资源仍在。
+若直接运行 `Daemon()`，顺序完全相同。常驻服务还应移除已完成任务、处理失败并设置排空期限。
 
 ## 接入宿主
 
@@ -239,12 +228,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-service = UserService()
-
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 
@@ -254,6 +242,7 @@ app = FastAPI(lifespan=lifespan)
 宿主接收启停回调时，交给它单元的方法：
 
 ```python
+service = UserService()
 scheduler.on_startup(service.init, service.start)
 scheduler.on_shutdown(service.stop)
 ```
@@ -269,20 +258,25 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## 重启与重试
+## 重新运行与重试
 
-`stop()` 会撤销 `start`，因此停止的图可以再次启动。失败的 `start()` 已经释放了它启动的一切，
-重试就是再调用一次：
+失败后的实例已经结束。只重试启动时，把业务执行放在重试循环之外，避免重复提交。
 
 ```python
 for attempt in range(3):
+    service = UserService()
     try:
+        await service.init()
         await service.start()
-        break
     except ConnectionError:
         if attempt == 2:
             raise
         await asyncio.sleep(2**attempt)
-```
+    else:
+        break
 
-`@init` 在一个作用域内只运行一次。见[生命周期 › 再次启动](lifecycle.md#starting-again)。
+try:
+    await serve(service)
+finally:
+    await service.stop()
+```

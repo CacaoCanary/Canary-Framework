@@ -26,11 +26,11 @@ class Declaration(NamedTuple):
     一个类声明的全部内容。
 
     :ivar deps: 它依赖的类型。基类在前，按定义顺序，按类型去重；被子类同名属性覆盖掉的不算。
-    :ivar hooks: 阶段名到该阶段钩子属性名的映射。基类在前。
+    :ivar hooks: 阶段对象到该阶段钩子属性名的映射。基类在前。
     """
 
     deps: tuple[type, ...]
-    hooks: dict[str, tuple[str, ...]]
+    hooks: dict[Phase, tuple[str, ...]]
 
 
 # 以弱引用为键，动态创建的类仍可被回收。
@@ -61,7 +61,7 @@ def hook_names(cls: type, phase: Phase) -> tuple[str, ...]:
 
     返回 *cls* 在 *phase* 上的钩子属性名。空元组表示该阶段在此单元上无事可做。
     """
-    return declaration_of(cls).hooks.get(phase.name, ())
+    return declaration_of(cls).hooks.get(phase, ())
 
 
 def hooks_of(unit: object, phase: Phase) -> list[_Bound]:
@@ -97,10 +97,10 @@ def _scan(cls: type) -> Declaration:
         if isinstance(resolved, Dep):
             deps[resolved.cls] = None
 
-    hooks: dict[str, list[str]] = {}
+    hooks: dict[Phase, list[str]] = {}
     for name in marked:
-        for phase_name in _phases_of(getattr(cls, name, None)):
-            hooks.setdefault(phase_name, []).append(name)
+        for phase in _phases_of(getattr(cls, name, None)):
+            hooks.setdefault(phase, []).append(name)
     return Declaration(tuple(deps), {name: tuple(v) for name, v in hooks.items()})
 
 
@@ -112,9 +112,9 @@ def _resolve(cls: type, name: str) -> object:
     return None  # pragma: no cover —— name 取自 MRO 上某个类的 vars
 
 
-def _phases_of(obj: object) -> tuple[str, ...]:
-    """Return the phase names *obj* was marked with, if any.
+def _phases_of(obj: object) -> tuple[Phase, ...]:
+    """Return the phases *obj* was marked with, if any.
 
-    返回 *obj* 被标记的阶段名。
+    返回 *obj* 被标记的阶段。
     """
-    return cast("tuple[str, ...]", getattr(obj, PHASES, ()))
+    return cast("tuple[Phase, ...]", getattr(obj, PHASES, ()))

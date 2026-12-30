@@ -60,4 +60,4 @@ close
 | 测试时如何换掉外部服务？ | [常见用法](patterns.md)介绍替身和多实例。 |
 | 想等后台任务处理完再关机？ | [分两步停机](patterns.md#two-step-shutdown)用自定义阶段停止接收新任务。 |
 | 能和已有框架一起用吗？ | [为什么选 Canary](why-canary.md)讨论适用范围和接入成本。 |
-| 哪些接口在 1.x 中保持稳定？ | 查阅 [API 参考](api-reference.md)与[兼容性承诺](versioning.md)。 |
+| 哪些接口在 2.x 中保持稳定？ | 查阅 [API 参考](api-reference.md)与[兼容性承诺](versioning.md)。 |

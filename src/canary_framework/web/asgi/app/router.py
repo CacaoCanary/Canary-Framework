@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import Any, ClassVar
 
-from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
+from canary_framework.core import Canary, DeclarationError, Phase, deps_of, scope_of
 from canary_framework.web.asgi.app.binding import Endpoint
 from canary_framework.web.asgi.app.middleware import USES, Chain, layers_of
 from canary_framework.web.asgi.app.routes import ROUTES, WEBSOCKET, Route, marked
@@ -46,8 +46,8 @@ class Router(Canary):
     #: 本类的前缀。
     __canary_web_prefix__: ClassVar[str] = ""
 
-    def __init_subclass__(cls, *, prefix: str | None = None) -> None:
-        super().__init_subclass__()
+    def __init_subclass__(cls, *, prefix: str | None = None, target: Phase | None = None) -> None:
+        super().__init_subclass__(target=target)
         if prefix is None:
             return
         if not prefix.startswith("/") or prefix.endswith("/"):

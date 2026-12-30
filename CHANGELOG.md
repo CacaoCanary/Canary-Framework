@@ -4,6 +4,27 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-30
+
+### Breaking changes / 破坏性变更
+
+- Each graph has one root and each instance has one lifetime. Recreate roots and doubles after shutdown,
+  failed startup or cancellation. Driving an attached child raises `LifecycleError`.
+  一个根统一驱动整张图。停机、启动失败或取消后重新构造根与替身，子单元独立启停会抛出 `LifecycleError`。
+- The public `enter` and `leave` functions are removed. Declare `target=phase` on a unit.
+  The graph validates phase identities and targets before hooks run, then unwinds automatically.
+  删除公开的 `enter`、`leave`。单元用 `target` 声明就绪阶段，初始化前校验阶段身份和目标，退出时自动配对回收。
+- Scope exposes read-only instance and graph views. Use `provide()` before initialization.
+  作用域提供只读的实例与图视图，替换依赖须在初始化前通过 `provide()` 登记。
+- This transition skips the advance warning release. See the [migration guide](docs/en/whats-new.md).
+  本次兼容性例外不设提前告警版本，详见 [1.x → 2.0 迁移指南](docs/zh/whats-new.md)。
+
+### Fixed
+
+- Shutdown waits for in-flight acquisition and releases each shared dependency once after all users.
+  The scheduler checks ongoing work across stage barriers and closes admission permanently on shutdown.
+  停机等待在途获取结束，共享依赖在所有使用者退出后只释放一次。跨阶段检查持续工作，开始停机后永久关闭准入。
+
 ### Added
 
 - `Running` lets a phase hand over ongoing work once ready. `entry_of(unit)` exposes that
@@ -46,11 +67,6 @@ This project follows Keep a Changelog and Semantic Versioning.
   Explicit HTTP protocol choices are preserved.
   无参数且无中间件的异步接口可按需创建请求对象。默认 h11 路径合并短写入、复用每条连接的
   空闲计时器。显式选择的 HTTP 协议实现保持原样。
-
-- `await enter(unit, phase)` now returns an `Entry`. Code that tested for `None` or typed the
-  result as `None` must update that assumption. `unit.init()` and `unit.start()` still return `None`.
-  `await enter(unit, phase)` 现在返回 `Entry`。直接检查 `None` 或将返回类型标注为 `None`
-  的调用方需相应调整。`unit.init()` 和 `unit.start()` 仍返回 `None`。
 
 - The `web` extra includes HTTPX. The `server` extra directly requires h11 0.16 or later.
   The standalone `app` and default installs keep their existing dependencies.

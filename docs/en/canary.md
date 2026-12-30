@@ -4,8 +4,7 @@ A unit is a plain class that subclasses `Canary`. `Canary` does two things: it p
 into the dependency graph (so others may `dep()` it), and it gives the class four lifecycle
 actions.
 
-If you reopen the same counter twice, does it start over? Put initialization and startup in
-separate hooks and try two runs.
+Run the same class twice. Why does each count start at one? Look at where the root is constructed.
 
 <!-- verify -->
 ```python title="counter.py"
@@ -31,9 +30,8 @@ class Counter(Canary):
 
 
 async def main():
-    counter = Counter()
     for _ in range(2):
-        async with counter:
+        async with Counter():
             pass
 
 
@@ -44,14 +42,12 @@ asyncio.run(main())
 init
 start 1
 stop 1
-start 2
-stop 2
+init
+start 1
+stop 1
 ```
 
-Both blocks use the same instance. Exiting the first clears its `@start` record but keeps
-its `@init` record and its `runs` attribute. Move `counter = Counter()` inside the loop.
-You will get two `init` lines and two `start 1` lines. Each new root creates a separate
-[scope](dependency-injection.md#sharing).
+Each new root owns its own [scope](dependency-injection.md#sharing). Move `Counter()` outside the loop and the second entry raises `LifecycleError`.
 
 ## The four actions
 
@@ -59,8 +55,8 @@ You will get two `init` lines and two `start 1` lines. Each new root creates a s
 |---|---|
 | `Unit()` | Construct with no arguments. No hooks run; dependencies are not available yet. |
 | `await unit.init()` | Enter the `init` phase, dependencies first. |
-| `await unit.start()` | Enter the `start` phase, dependencies first. |
-| `await unit.stop()` | Stop this unit, then the dependencies nothing else still needs. |
+| `await unit.start()` | Advance the initialized graph to its target. |
+| `await unit.stop()` | Close admission permanently, wait for work in flight and release the graph. |
 
 `async with unit` is the convenience form: entering calls `init()` then `start()`, leaving
 calls `stop()`. All three go through this class's own methods, so a subclass's overrides apply
@@ -116,7 +112,7 @@ every such action into a phase that is reclaimed when the unit stops.
 
 ## Any unit can be the entry point
 
-Any unit in the graph can run on its own, and it is then the root of its own graph:
+Create a fresh instance to drive its own graph.
 
 ```python
 async with BookRepository() as books:      # brings up its Database and Config too
@@ -175,39 +171,10 @@ Providing is refused once the scope already holds a `Database`, and when the ins
 `AttributeError`: it would change only that one attribute, leaving the rest of the graph on
 the original.
 
-## `stop()` is a unit action {#stop-is-a-unit-action}
+## Who stops a unit? {#stop-is-a-unit-action}
 
-All three actions belong to the unit they are called on, and `stop()` mirrors `start()`:
+A fresh `Database()` can run as a root. A database obtained as `service.database` belongs to the service graph.
+Other dependencies may share its pool. Calling `init()`, `start()`, `stop()` or `async with` on that database raises `LifecycleError`.
 
-| | Order | Across the graph |
-|---|---|---|
-| `start()` | dependencies first, then the unit | pulls up what the unit needs |
-| `stop()` | the unit first, then its dependencies | takes down what nothing else still uses |
-
-`stop()` stops the unit unless something still uses it — a dependent that is starting, running
-or stopping — and then tries each of its dependencies the same way. Stopping the root takes
-the whole graph down, because nothing else uses its dependencies:
-
-```python
-await service.stop()        # service, then database and cache, then config
-```
-
-A dependency shared with a unit that is still running stays up:
-
-```python
-await root.left.start()
-await root.right.start()    # both use Shared
-await root.left.stop()      # left stops; shared stays, right still needs it
-await root.right.stop()     # right, then shared
-```
-
-Stopping a unit that is still in use skips it without an error. Its dependencies are still
-tried, and they are in use by it, so nothing stops:
-
-```python
-async with service:
-    await service.database.stop()    # service still uses database: nothing happens
-```
-
-Stopping a unit and its user at the same time stops each unit once. The scope holds the whole
-dependency graph, so it always knows who still uses a unit.
+For independent shutdown, create separate roots. To share a pool, declare both services on one root.
+Use hooks and [`target`](lifecycle.md#custom-phases) for behavior that must also apply when embedded.

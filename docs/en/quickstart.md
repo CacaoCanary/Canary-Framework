@@ -139,7 +139,7 @@ cleanup if your query raises. Skipping `init()` raises `LifecycleError`.
 | Ask yourself | Where | Why |
 | --- | --- | --- |
 | Do I only need default values? | No-argument construction | Dependencies are still unavailable. |
-| Is this value valid after a restart? | `@init` | The graph retains initialization results across restarts. |
+| When do I load settings? | `@init` | Every fresh graph initializes its dependencies. |
 | Do I need to acquire the resource on every run? | `@start` | A closed connection needs replacing. |
 | What happens if startup fails halfway? | `@stop` | Release only acquired resources and clear their handles. |
 
@@ -153,12 +153,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-service = UserService()
-
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 

@@ -12,12 +12,12 @@ from __future__ import annotations
 import types
 from typing import Literal, Self
 
-from canary_framework.core.errors import DeclarationError
-from canary_framework.core.flow.enter import enter
-from canary_framework.core.flow.leave import leave
+from canary_framework.core.errors import DeclarationError, LifecycleError
+from canary_framework.core.flow.enter import initialize, launch
+from canary_framework.core.flow.leave import close, driver
 from canary_framework.core.flow.scope import Scope
 from canary_framework.core.meta.dep import Dep
-from canary_framework.core.meta.phase import init as init_phase
+from canary_framework.core.meta.phase import TARGET, Phase
 from canary_framework.core.meta.phase import start as start_phase
 
 
@@ -42,62 +42,51 @@ class Canary:
         async with UserService() as service:
             ...
 
-    四个动作一一对应：无参构造、:meth:`init`、:meth:`start`、:meth:`stop`。
-
-    三者都是单元的动作：:meth:`init` 与 :meth:`start` 进入本单元及它的依赖，依赖在前；
-    :meth:`stop` 先停止本单元，再尝试停止它的依赖。启动失败的单元立即停止自己。
+    宿主通过根单元推进一次生命周期。target 声明额外的最低就绪阶段，
+    加入其他单元的依赖图时仍然生效。
     """
 
-    #: 所在作用域。第一次进入生命周期时创建，之后不变；同一张图上的单元共享同一个。
     _canary_scope: Scope | None = None
 
-    async def init(self) -> None:
-        """Run every ``@init`` across this unit's graph, dependencies first.
+    def __init_subclass__(cls, *, target: Phase | None = None) -> None:
+        super().__init_subclass__()
+        if target is not None:
+            if not isinstance(target, Phase):
+                raise DeclarationError(f"{cls.__name__}: target must be a Phase")
+            setattr(cls, TARGET, target)
 
-        进入 ``init``：先初始化全部依赖，再运行自身的 ``@init``。本方法的返回是一道栅栏，
-        在调用 :meth:`start` 之前没有任何单元开始运行。等同于 ``enter(self, init)``。
-        """
-        await enter(self, init_phase)
+    async def init(self) -> None:
+        """Validate the whole plan and initialize all units, dependencies first."""
+        await initialize(self, start_phase)
 
     async def start(self) -> None:
-        """Run every ``@start`` across this unit's graph, dependencies first.
-
-        进入 ``start``：先启动全部依赖，再运行自身的 ``@start``。失败时先释放它启动的一切，
-        再抛出。等同于 ``enter(self, start)``。
-
-        :raises LifecycleError: 尚未调用过 :meth:`init`。
-        """
-        await enter(self, start_phase)
+        """Advance the initialized graph to the deepest required target."""
+        await launch(self)
 
     async def stop(self) -> None:
-        """Stop this unit, then try to stop its dependencies.
-
-        本单元正被使用（有依赖者正在启动、已经启动或正在停止）时跳过；否则执行它的
-        ``@stop``，再沿依赖图递归尝试停止它的依赖——同样，仍被使用的跳过。在根单元上即
-        整张图。本单元正在启动时，先等启动结束。停止前拒绝新的 Context，等已进入的
-        执行归还资源后再运行钩子。在执行内部等待自身停止会抛出 LifecycleError。
-
-        重复调用幂等，从未启动时为空操作。等同于 ``leave(self, start)``。
-
-        :raises ExceptionGroup: 一个或多个 ``@stop`` 抛出异常，即使只有一个。
-        """
-        await leave(self, start_phase)
+        """Close admission permanently and release the graph in reverse order."""
+        await close(self)
 
     async def __aenter__(self) -> Self:
-        """Run ``init`` then ``start``, reclaiming what started if either fails.
-
-        依次调用 :meth:`init` 与 :meth:`start`。三个动作都经由本类的方法，因此子类的
-        覆盖在此同样生效。任一环节失败时回收已启动的单元并原样抛出最初的异常；回收本身
-        再失败时，作为 note 附在该异常上。
-        """
+        """Drive the root through its overridable host methods exactly once."""
+        scope = driver(self)
+        if scope._managed or scope._opening or scope.ready or scope.closing:
+            raise LifecycleError("this root is already managed or finished")
+        scope._managed = True
         try:
             await self.init()
             await self.start()
+            if not scope.ready:
+                raise LifecycleError("the graph did not reach readiness")
         except BaseException as exc:
-            try:
-                await self.stop()
-            except BaseException as during_rollback:
-                exc.add_note(f"during rollback: {during_rollback!r}")
+            if scope._plan is None:
+                scope._managed = False
+            else:
+                # 即使内核已经回收，宿主覆盖的 stop() 仍可能有自己的收尾工作。
+                try:
+                    await self.stop()
+                except BaseException as cleanup:
+                    exc.add_note(f"during rollback: {cleanup!r}")
             raise
         return self
 
@@ -111,7 +100,12 @@ class Canary:
 
         退出时回收整张图，不吞掉任何异常。
         """
-        await self.stop()
+        try:
+            await self.stop()
+        except Exception as cleanup:
+            if exc is None:
+                raise
+            exc.add_note(f"during shutdown: {cleanup!r}")
         return False
 
 

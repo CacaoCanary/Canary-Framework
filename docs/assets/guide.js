@@ -129,13 +129,13 @@
     ["ready ready ready busy", "@start", t("两个依赖都已就绪，启动 Service。", "Both dependencies are ready. Start Service.")],
     ["ready ready ready busy", "@stop", t("Service 先停止，此时依赖仍可用。", "Stop Service while its dependencies are available.")],
     ["ready busy busy idle", "@stop", t("两条分支现在都可以释放资源。", "Both branches can release their resources.")],
-    ["idle idle idle idle", "@stop", t("最后释放 Config。整张图可以再次启动。", "Release Config last. The graph can restart.")],
+    ["idle idle idle idle", "@stop", t("最后释放 Config。本次运行结束，再运行需创建新根。", "Release Config last. This run is finished. Use a fresh root for another run.")],
   ];
   const failure = [
     ...start,
     ["ready ready failed idle", "@start", t("Cache 启动失败，Service 不会启动。", "Cache failed. Service cannot start.")],
     ["ready ready failed idle", "@stop", t("Cache 清理自己已获取的资源。", "Cache cleans up partially acquired resources.")],
-    ["ready busy idle idle", "@stop", t("Database 没有其他使用者，随之回收。", "Database has no other users and can stop.")],
+    ["ready busy idle idle", "@stop", t("Database 也完成自己的清理。", "Database completes its cleanup.")],
     ["idle idle idle idle", "@stop", t("Config 释放后，启动错误传给调用方。", "Release Config, then propagate the startup error.")],
   ];
   document.querySelectorAll("[data-graph]").forEach(graph => {

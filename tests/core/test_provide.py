@@ -90,7 +90,7 @@ async def test_providing_after_the_dependency_exists_is_refused() -> None:
     service = Service()
     await service.init()
 
-    with pytest.raises(LifecycleError, match="already has a Database"):
+    with pytest.raises(LifecycleError, match="before the lifecycle"):
         scope_of(service).provide(Database, Database())
 
 

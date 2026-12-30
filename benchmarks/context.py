@@ -9,14 +9,16 @@
     PYTHONPATH=src python benchmarks/context.py --web --profile
     PYTHONPATH=../baseline/src python benchmarks/context.py --web
 
-每项预热一轮，取五轮中位数。建图和 init 在计时之外。只有 cycle 项计入启动和关闭。
+每项预热一轮，取五轮中位数。生命周期每次构造新实例，其余项目复用同一张运行中的图。
 """
 
 import argparse
 import asyncio
 import cProfile
+import gc
 import pstats
 import statistics
+import tracemalloc
 from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import Annotated, Any
@@ -79,14 +81,67 @@ async def admission(size: int) -> None:
 
 
 async def cycles(unit: Canary, label: str, count: int) -> None:
-    """Measure repeated start/stop on an initialized graph."""
-    await unit.init()
+    """Time fresh roots. Initialization includes planning and the init barrier."""
+    cls = type(unit)
+    samples: list[tuple[float, ...]] = []
+    for _ in range(6):
+        totals = [0.0] * 4
+        for _ in range(count):
+            begin = perf_counter()
+            root = cls()
+            await root.init()
+            initialized = perf_counter()
+            await root.start()
+            ready = perf_counter()
+            await root.stop()
+            end = perf_counter()
+            totals[0] += initialized - begin
+            totals[1] += ready - initialized
+            totals[2] += end - ready
+            totals[3] += end - begin
+        samples.append(tuple(total * 1e6 / count for total in totals))
+    times = [statistics.median(column) for column in zip(*samples[1:], strict=True)]
+    print(label, "init/start/stop/total (µs)", *(round(t, 2) for t in times))
 
-    async def cycle() -> None:
-        await unit.start()
-        await unit.stop()
 
-    await measure(label, cycle, count)
+async def planning(size: int) -> None:
+    """Measure the compiler alone. Count tasks and trace allocations in a separate pass."""
+    from canary_framework import scope_of, start
+    from canary_framework.core.flow.graph import compile_plan
+
+    root = chain(size)
+    scope = scope_of(root)
+    samples = []
+    for _ in range(6):
+        count = max(10, 5000 // size)
+        begin = perf_counter()
+        for _ in range(count):
+            compile_plan(type(root), scope.resolve, start)
+        samples.append((perf_counter() - begin) * 1e6 / count)
+
+    loop = asyncio.get_running_loop()
+    tasks = 0
+
+    def factory(loop: asyncio.AbstractEventLoop, coro: Any, **kwargs: Any) -> asyncio.Task[Any]:
+        nonlocal tasks
+        tasks += 1
+        return asyncio.Task(coro, loop=loop, **kwargs)
+
+    gc.collect()
+    previous = loop.get_task_factory()
+    loop.set_task_factory(factory)
+    tracemalloc.start()
+    try:
+        async with root:
+            pass
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+        loop.set_task_factory(previous)
+    print(
+        f"{size} units: plan {statistics.median(samples[1:]):.2f} µs, "
+        f"lifetime {tasks} tasks, {peak / 1024:.1f} KiB peak"
+    )
 
 
 async def runtime() -> None:
@@ -228,7 +283,9 @@ async def main() -> None:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--web", action="store_true", help="only measure ASGI calls")
     group.add_argument("--client", action="store_true", help="only measure outbound calls")
-    group.add_argument("--lifecycle", action="store_true", help="only measure ordinary start/stop")
+    group.add_argument(
+        "--lifecycle", action="store_true", help="measure compilation and fresh lifetimes"
+    )
     group.add_argument(
         "--runtime", action="store_true", help="measure managed work and child budgets"
     )
@@ -240,6 +297,7 @@ async def main() -> None:
         parser.error("--profile requires --web or --client")
     if args.lifecycle:
         for size, count in ((1, 3000), (100, 50), (1000, 5)):
+            await planning(size)
             await cycles(chain(size), f"cycle / {size} units", count)
         return
     if args.runtime:

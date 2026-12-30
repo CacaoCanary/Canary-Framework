@@ -14,10 +14,8 @@ from types import TracebackType
 from typing import Any, Self, cast
 
 from canary_framework.core.errors import LifecycleError
-from canary_framework.core.flow.graph import reachable
 from canary_framework.core.flow.scope import Scope, Users
 from canary_framework.core.meta.dep import SCOPE
-from canary_framework.core.meta.phase import start
 
 _current: ContextVar[Context | None] = ContextVar("canary.context", default=None)
 
@@ -170,12 +168,12 @@ class Context:
             scope: Scope | None = getattr(self._owner, SCOPE, None)
             if scope is None:
                 raise LifecycleError("Context requires a started unit")
-            track = scope.track(scope.key_of(self._owner), start)
-            if track.unit is not self._owner or not track.accepting:
+            key = scope.key_of(self._owner)
+            if not scope._accepting(key, self._owner):
                 raise LifecycleError("unit is not running or is stopping")
-            if track.users is None:
-                track.users = Users()
-            self._users = track.users
+            if (users := scope._users.get(key)) is None:
+                users = scope._users[key] = Users()
+            self._users = users
             self._users.count += 1
         # 同任务靠词法嵌套确定离开顺序。并发子执行才需要等待计数。
         if parent is not None and parent._task is not task:
@@ -243,28 +241,25 @@ class Context:
         return error
 
 
-def check_wait(scope: Scope, root: type) -> None:
+def check_wait(scope: Scope) -> None:
     """Reject a lifecycle call that would wait for the caller to leave."""
     current = Context.current()
     task = asyncio.current_task()
     if current is None or current._task is not task:
         return
-    # 只在主动停机或遇到在途停机时走图。同任务看词法嵌套，跨任务只跟显式父链。
+    # 同任务看词法嵌套，跨任务只跟显式父链。
     pending = [current]
     seen: set[Context] = set()
-    held: set[type] = set()
     while pending:
         ctx = pending.pop()
         if ctx in seen:
             continue
         seen.add(ctx)
         if ctx._owner is not None and getattr(ctx._owner, SCOPE) is scope:
-            held.add(scope.key_of(ctx._owner))
+            raise LifecycleError("stop would wait for its own Context")
         if ctx._parent is not None:
             pending.append(ctx._parent)
         if ctx._task is task and ctx._token is not None:
             previous = ctx._token.old_value
             if isinstance(previous, Context) and previous._task is task:
                 pending.append(previous)
-    if held and (root in held or not held.isdisjoint(reachable(scope, root))):
-        raise LifecycleError(f"{root.__name__} would wait for its own Context")

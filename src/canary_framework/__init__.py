@@ -30,7 +30,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.4.0"
+__version__ = "2.0.0"
 
 from canary_framework.core import (
     Canary,
@@ -47,10 +47,8 @@ from canary_framework.core import (
     Scope,
     dep,
     deps_of,
-    enter,
     entry_of,
     init,
-    leave,
     scope_of,
     start,
     stop,
@@ -71,10 +69,8 @@ __all__ = [
     "Scope",
     "dep",
     "deps_of",
-    "enter",
     "entry_of",
     "init",
-    "leave",
     "scope_of",
     "start",
     "stop",

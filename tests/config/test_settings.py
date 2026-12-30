@@ -6,11 +6,30 @@ import pytest
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from canary_framework import Canary, dep, init, start
+from canary_framework import Canary, Phase, dep, init, start
 from canary_framework.config import Settings
 from canary_framework.test import running
 
 pytestmark = pytest.mark.integration
+
+
+async def test_settings_contribute_a_target_without_creating_a_model_field() -> None:
+    publish = Phase("publish", after=start)
+    events: list[str] = []
+
+    class Config(Settings, target=publish):
+        region: str = "local"
+
+        @publish
+        def announce(self) -> None:
+            events.append(self.region)
+
+    class Host(Canary):
+        config = dep(Config)
+
+    async with running(Host) as host:
+        assert events == [host.config.region]
+        assert host.config.model_dump() == {"region": host.config.region}
 
 
 class AppConfig(Settings):

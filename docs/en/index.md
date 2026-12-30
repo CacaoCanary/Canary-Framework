@@ -62,4 +62,4 @@ close
 | How can I replace an external service in tests? | [Patterns](patterns.md) covers test doubles and multiple instances. |
 | Can workers finish their jobs before shutdown? | [Two-step shutdown](patterns.md#two-step-shutdown) uses a custom phase to drain work. |
 | Will this work with my current framework? | [Why Canary](why-canary.md) discusses fit and integration costs. |
-| Which interfaces are stable across 1.x? | Check the [API reference](api-reference.md) and [compatibility policy](versioning.md). |
+| Which interfaces are stable across 2.x? | Check the [API reference](api-reference.md) and [compatibility policy](versioning.md). |

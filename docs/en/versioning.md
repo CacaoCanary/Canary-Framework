@@ -9,8 +9,8 @@ Versions before 1.0 made no compatibility guarantees.
 
 | Release | May contain |
 |---|---|
-| Patch — `1.0.x` | Bug fixes and documentation. No new public names. |
-| Minor — `1.x.0` | New features and deprecations that preserve the stable public API of the core. |
+| Patch — `2.0.x` | Bug fixes and documentation. No new public names. |
+| Minor — `2.x.0` | New features and deprecations that preserve the stable public API of the core. |
 | Major — `x.0.0` | Breaking changes, each listed in the changelog with a migration path. |
 
 ### Exception when upgrading from 1.0
@@ -20,13 +20,11 @@ Version 1.1 introduced two breaking changes for code that drives the engine dire
 on a unit still in use now skips that unit instead of reclaiming the whole graph.
 See [What's New in 1.1](whats-new-1.1.md) for the new signatures and migration examples.
 
-### Check the return value of `enter()` when upgrading from 1.4.0 {#entry-result}
+### Lifecycle exception for 2.0 {#entry-result}
 
-`await enter(unit, phase)` now returns an [`Entry`](api-reference.md#entry). Calls that only
-wait for readiness can stay as they are. Remove any assertion that the result is `None`.
-Wrappers that forward the result should update their return annotation to `Entry`. To keep
-returning `None`, simply await the call without returning its result. `unit.init()`,
-`unit.start()` and `async with unit` retain their return values.
+Version 2.0 removes the public `enter()` and `leave()` functions, same-instance restarts and independent child lifecycles
+without a preceding minor release of deprecation warnings. This exception applies only to this major transition.
+Read the [1.x → 2.0 migration guide](whats-new.md) before upgrading.
 
 ## The public API {#public-api}
 
@@ -36,17 +34,14 @@ The stability promise covers:
   behaviour described in these docs;
 - the exception types raised in the situations the docs describe;
 - the lifecycle rules: dependency order, one run per unit and phase, the barrier between `init`
-  and `start`, reverse-order reclamation, restart after `stop()`.
+  and `start`, reverse-order reclamation, one root per graph and no re-entry after `stop()`.
 
 It does **not** cover:
 
 - anything under `canary_framework.core.*` that is not re-exported from `canary_framework`;
 - names that start with an underscore;
 - the text of exception messages and notes;
-- the shape of `Scope`'s record attributes — `graph`, `dependents`, `tracks`, `known` and
-  `keys`. They are there for inspection and debugging, and may change in a minor release.
-  `Scope.instances`, `Scope.instance()`, `Scope.provide()`, `Scope.resolve()` and
-  `Scope.key_of()` are covered.
+- diagnostic data formats of `Scope.graph` and `phase_results()`. Public access and replacement methods remain covered.
 
 ## Extensions {#extensions}
 
@@ -61,7 +56,7 @@ third-party dependencies.
 
 ## Deprecation
 
-The core removes names or behaviours from its stable public API only in a major release.
+Apart from the exceptions above, the core removes names or behaviours from its stable public API only in a major release.
 For at least one minor release before removal, using the deprecated API emits a
 `DeprecationWarning` naming its replacement. The changelog lists every deprecation.
 

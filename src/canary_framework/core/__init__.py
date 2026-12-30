@@ -5,7 +5,6 @@
 - :class:`Canary` 是单元，:func:`dep` 声明它依赖谁。
 - ``@init`` / ``@start`` / ``@stop`` 标记单元在各阶段的行为。
 - :class:`Context` 管理一次执行的资源，:class:`Key` 标识执行内的值。
-- :func:`enter` 在依赖图上进入一个阶段，依赖在前；:func:`leave` 离开一个阶段，本单元在前。
 
 ::
 
@@ -31,9 +30,7 @@ from canary_framework.core.errors import (
     LifecycleError,
 )
 from canary_framework.core.flow.context import Context, Key
-from canary_framework.core.flow.enter import enter
 from canary_framework.core.flow.entry import Entry, Running
-from canary_framework.core.flow.leave import leave
 from canary_framework.core.flow.scope import Scope, entry_of, scope_of
 from canary_framework.core.meta.introspect import deps_of
 from canary_framework.core.meta.phase import Phase, init, start, stop
@@ -53,10 +50,8 @@ __all__ = [
     "Scope",
     "dep",
     "deps_of",
-    "enter",
     "entry_of",
     "init",
-    "leave",
     "scope_of",
     "start",
     "stop",

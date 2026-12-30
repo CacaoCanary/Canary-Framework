@@ -216,7 +216,7 @@ async def test_asgi_layers_share_only_the_same_connection() -> None:
             assert Context.current() is connection
 
 
-async def test_managed_monitor_stays_closed_until_restart() -> None:
+async def test_managed_monitor_stays_closed_after_stop() -> None:
     async with (
         asyncio.timeout(3),
         Monitor() as monitor,
@@ -234,9 +234,9 @@ async def test_managed_monitor_stays_closed_until_restart() -> None:
         await stopping
         with pytest.raises(LifecycleError):
             await http.get("/")
-        await monitor.start()
-        assert await monitor.ready()
-        assert (await http.get("/")).status_code == 404
+        with pytest.raises(LifecycleError):
+            await monitor.start()
+        assert not await monitor.ready()
 
 
 async def test_argumentless_route_releases_call_before_send_and_rolls_back_before_recovery() -> (

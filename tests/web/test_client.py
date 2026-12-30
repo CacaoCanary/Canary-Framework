@@ -38,7 +38,7 @@ class Upstream(Client):
         return httpx.Response(200, json={"path": request.url.path})
 
 
-async def test_native_defaults_lifecycle_and_restarting() -> None:
+async def test_native_defaults_lifecycle_and_fresh_pool() -> None:
     class Api(Client):
         timeout = httpx.Timeout(8, connect=1)
         limits = httpx.Limits(max_connections=3)
@@ -61,8 +61,10 @@ async def test_native_defaults_lifecycle_and_restarting() -> None:
     assert old.is_closed
     with pytest.raises(LifecycleError):
         _ = api.http
-    async with api:
-        assert api.http is not old and not api.http.is_closed
+    with pytest.raises(LifecycleError):
+        await api.start()
+    async with Api() as fresh:
+        assert fresh.http is not old and not fresh.http.is_closed
     async with Client() as generic:
         assert isinstance(generic.http, httpx.AsyncClient)
 

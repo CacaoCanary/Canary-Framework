@@ -77,7 +77,7 @@ closed True
 
 ## 池归单元，请求归调用方
 
-- 默认的 `build()` 在每轮 `@start` 创建新的 `httpx.AsyncClient`。用 `base_url`、`timeout`
+- 默认的 `build()` 在 `@start` 创建新的 `httpx.AsyncClient`。用 `base_url`、`timeout`
   和 `limits` 配置它，也可以在 `@init` 从依赖的设置单元读取这些值。启动不会主动探测下游。
 - 只读属性 `http` 返回原生客户端。启动前和停止后读取会抛出 `LifecycleError`。
   借用者不要自行关闭池或修改共享的 headers、cookies 和事件钩子。响应中的 `Set-Cookie`

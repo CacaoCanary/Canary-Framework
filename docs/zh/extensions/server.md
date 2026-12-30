@@ -58,7 +58,7 @@ bound: True
 after stop: 0
 ```
 
-进入上下文时已经可以向实际端口发送请求。退出后 `port` 恢复为声明值，重启时需要重新读取。
+进入上下文时已经可以向实际端口发送请求。退出后 `port` 恢复为声明值，创建新实例时需要重新读取。
 如果只关心参数绑定，用 [ASGITransport](app.md#trace) 就够了。要验证端口、监听或停机行为，再像这里一样走套接字。
 
 每个 HTTP 请求和 WebSocket 连接都有独立的[执行上下文](../context.md)，手写 ASGI 应用
@@ -95,8 +95,12 @@ async with Gateway():
 应用是被依赖的一方，所以它们的 `@start` 先于监听、`@stop` 晚于关闭——数据库也一样。这就是
 依赖顺序，不需要另外安排。
 
+当图还要求 `start` 之后的阶段时，监听端口可能已经绑定，`App` 要等整图就绪后才接受请求。
+对外发布地址前应检查整图就绪状态。停机开始后服务器会通知长连接关闭，避免自定义退出阶段
+等待 WebSocket 归还时，连接还在等 `@stop` 发出关闭通知。
+
 - 端口被占用时 `start()` 抛出 `OSError`，已启动的依赖照常回收。
-- `port = 0` 由系统分配端口。服务期间 `server.port` 是实际端口，停止后还原成 0，所以重启会
+- `port = 0` 由系统分配端口。服务期间 `server.port` 是实际端口，停止后还原成 0，所以新实例会
   重新分配。
 - 两个应用的 `path` 相同时，`start()` 抛出 `LifecycleError`。
 - 同一个应用单元可以被两个 `Server` 依赖，例如对外一个端口、对内一个端口；它仍然只有一个
@@ -207,8 +211,7 @@ class Gateway(Server):
 
 ## uvicorn 的配置
 
-`Server` 内部用 uvicorn。类参数原样传给 `uvicorn.Config`，子类继承父类的类参数，只覆盖自己
-写出的那些：
+`target` 由 Canary 用来选择生命周期阶段。其余服务器选项传给 `uvicorn.Config`，子类继承未覆盖的选项。
 
 ```python
 class Gateway(Server, timeout_graceful_shutdown=10, proxy_headers=True):

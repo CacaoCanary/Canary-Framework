@@ -62,7 +62,7 @@ after stop: 0
 ```
 
 Once the context opens, requests can reach the assigned port. After shutdown `port` returns
-to its declared value. Read it again after a restart. Use [ASGITransport](app.md#trace) for
+to its declared value. Read it again on the next instance. Use [ASGITransport](app.md#trace) for
 parameter binding tests. A real socket lets you test binding, listening and shutdown.
 
 Each HTTP request and WebSocket connection has its own [execution context](../context.md).
@@ -101,9 +101,13 @@ they are ordinary dependencies.
 Applications are depended on, so their `@start` runs before listening and their `@stop` after
 closing — and so does the database's. That is dependency order; nothing else arranges it.
 
+With a target beyond `start`, the port may already be bound while `App` still waits for graph readiness.
+Check readiness before announcing the address. When shutdown begins the server signals long-lived connections
+to close, so a custom exit stage draining a WebSocket can finish before `@stop`.
+
 - A port in use makes `start()` raise `OSError`, and what had started is reclaimed as usual.
 - `port = 0` lets the system pick one. While serving, `server.port` is the actual port; after
-  stopping it is 0 again, so a restart asks for a new one.
+  stopping it is 0 again, so a new instance asks for a new one.
 - Two applications with the same `path` make `start()` raise `LifecycleError`.
 - One application unit can be depended on by two `Server`s — a public port and an internal
   one, say — and is still a single instance.
@@ -225,8 +229,8 @@ class Gateway(Server):
 
 ## Configuring uvicorn
 
-`Server` uses uvicorn inside. Class parameters go to `uvicorn.Config` unchanged; a subclass
-inherits its parent's and overrides only the ones it writes:
+Canary uses `target` to select the lifecycle stage. Other server options go to `uvicorn.Config`.
+A subclass inherits any options it does not override.
 
 ```python
 class Gateway(Server, timeout_graceful_shutdown=10, proxy_headers=True):

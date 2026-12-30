@@ -22,7 +22,7 @@ nothing else differs.
   pools, clients, background tasks — and must come up and go down in dependency order.
 - **Startup and shutdown as part of the object.** A unit carries its `@start` / `@stop` hooks; the
   graph comes up concurrently where it can, rolls back what it acquired when startup fails, and
-  can start again after `stop()`. Further phases are one line: `Phase("migrate", after=init)`.
+  uses a fresh root for each run. Use `target` to select [custom phases](lifecycle.md#custom-phases).
 - **Typed attributes instead of lookups.** `self.db` is a `Database` to the type checker, with no
   container call and no annotation to repeat.
 - **Per-request resources in web applications.** Keep the shared pool in the application

@@ -47,7 +47,7 @@ class Client(Canary):
         return self._http
 
     def build(self) -> httpx.AsyncClient:
-        """Build a fresh client for each start. Override for custom transports or TLS."""
+        """Build the client for this unit's lifetime. Override for custom transports or TLS."""
         if self.limits is not None:
             return httpx.AsyncClient(
                 base_url=self.base_url, timeout=self.timeout, limits=self.limits

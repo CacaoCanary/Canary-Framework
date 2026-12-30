@@ -34,9 +34,9 @@ The core stays minimal: `Canary`, `dep()` and phases. Before anything enters the
 1. **能否用现有 API 在单元里实现？** 能，就作为用法写进文档，而不是新增 API。
    Can it be built from the existing API inside a unit? If so, it becomes a documented pattern,
    not a new API.
-2. **是否改变现有用法？** 面向 1.x 的提案必须保持核心的稳定公开 API 兼容。
+2. **是否改变现有用法？** 面向 2.x 的提案必须保持核心的稳定公开 API 兼容。
    暂行扩展包的 API 可在次版本中调整，详见[版本与兼容性](https://cacaocanary.github.io/Canary-Framework/zh/versioning/)。
-   Does it change existing usage? Proposals for 1.x must preserve the stable public API of the core.
+   Does it change existing usage? Proposals for 2.x must preserve the stable public API of the core.
    Provisional extension APIs may change in minor releases. See the
    [compatibility policy](https://cacaocanary.github.io/Canary-Framework/versioning/).
 3. **是否引入第三方依赖？** 核心保持零依赖；集成放在独立的包里。

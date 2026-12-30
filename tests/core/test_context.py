@@ -14,9 +14,7 @@ from canary_framework import (
     Context,
     Key,
     LifecycleError,
-    Phase,
     dep,
-    enter,
     scope_of,
     start,
     stop,
@@ -230,7 +228,7 @@ async def test_child_drain_keeps_parent_resources_even_if_parent_cancelled() -> 
     assert log == ["child", "rollback"]
 
 
-async def test_stop_waits_for_every_execution_and_cleanup_then_restarts() -> None:
+async def test_stop_waits_for_every_execution_and_cleanup() -> None:
     class Fake(Worker):
         pass
 
@@ -244,14 +242,14 @@ async def test_stop_waits_for_every_execution_and_cleanup_then_restarts() -> Non
     async with running(Api, {Worker: Fake()}) as app:
         owner = unit(app, Worker)
         db = owner.db
-        track = scope_of(app).track(Worker, start)
-        track.users = ObservedUsers()
+        scope = scope_of(app)
+        scope._users[Worker] = ObservedUsers()
         async with Context(owner) as ctx:
             await ctx.enter(nullcontext())
             async with Context(owner):
                 shutdown = asyncio.create_task(app.stop())
                 await asyncio.wait_for(draining.wait(), 2)
-                assert track.draining
+                assert scope.closing and not scope.accepting(owner)
                 with pytest.raises(LifecycleError, match="stopping"):
                     async with Context(owner):
                         pytest.fail("new work during shutdown")
@@ -261,9 +259,8 @@ async def test_stop_waits_for_every_execution_and_cleanup_then_restarts() -> Non
             assert not shutdown.done() and db.online
         await shutdown
         assert not db.online
-        await app.start()
-        async with Context(owner):
-            assert db.online
+        with pytest.raises(LifecycleError):
+            await app.start()
 
 
 async def test_cancelling_one_stop_does_not_lose_a_concurrent_stop() -> None:
@@ -320,10 +317,11 @@ async def test_stop_cannot_wait_for_itself_even_through_a_dependency_or_nested_r
         Context(app.worker),
         root.child(),
     ):
-        for owner in (app.worker, app):
-            with pytest.raises(LifecycleError, match="own Context"):
+        with pytest.raises(LifecycleError, match="own Context"):
+            await app.stop()
+        for owner in (app.worker, app.worker.db):
+            with pytest.raises(LifecycleError, match="root"):
                 await owner.stop()
-        await app.worker.db.stop()  # 仍有静态依赖者，照常跳过
         async with Worker() as other:
             await other.stop()
         assert app.worker.db.online
@@ -334,29 +332,26 @@ async def test_a_use_does_not_pin_unrelated_roots() -> None:
         db = dep(Database)
 
     worker, other = Worker(), Other()
-    scope_of(worker).provide(Other, other)
     async with worker, other, Context(worker):
-        assert worker.db is other.db
+        assert worker.db is not other.db
         await other.stop()
         assert worker.db.online
     assert not worker.db.online
 
 
-async def test_drain_cannot_block_its_own_execution_but_an_external_restart_waits() -> None:
+async def test_drain_is_irreversible_for_both_borrower_and_host() -> None:
     async with asyncio.timeout(2), Worker() as worker:
         async with Context(worker):
             stop_task = asyncio.create_task(worker.stop())
             await asyncio.sleep(0)
-            with pytest.raises(LifecycleError, match="own Context"):
+            with pytest.raises(LifecycleError):
                 await worker.start()
             with pytest.raises(LifecycleError):
-                await enter(worker, Phase("serve", after=start))
-            restart = asyncio.create_task(worker.start())
-            await asyncio.sleep(0)
-            assert not restart.done()
+                await asyncio.create_task(worker.start())
+            with pytest.raises(LifecycleError, match="own Context"):
+                await worker.stop()
         await stop_task
-        await restart
-        assert worker.db.online
+        assert not worker.db.online
 
 
 async def test_child_can_hold_another_unit_and_neither_unit_can_stop_itself() -> None:

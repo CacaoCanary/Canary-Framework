@@ -134,7 +134,7 @@ async def main():
 | 问自己 | 放在哪里 | 为什么 |
 | --- | --- | --- |
 | 只需要默认值吗？ | 无参构造 | 此时还不能读取依赖。 |
-| 结果在重启后还能用吗？ | `@init` | 同一张图重启时保留初始化结果。 |
+| 配置该何时读取？ | `@init` | 每个新根会重新初始化其依赖。 |
 | 每次运行都要重新拿到资源吗？ | `@start` | 连接随停机关闭，下次需要重建。 |
 | 启动只完成了一半怎么办？ | `@stop` | 只释放真正拿到的资源，清空句柄。 |
 
@@ -147,12 +147,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-service = UserService()
-
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 

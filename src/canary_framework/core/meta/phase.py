@@ -1,50 +1,42 @@
-"""Lifecycle phases.
-
-阶段：一个生命周期阶段，同时是标记该阶段钩子的装饰器。框架提供 ``init`` / ``start`` /
-``stop`` 三个；``Phase("migrate")`` 即可得到第四个，无需注册。
-"""
+"""Immutable stage declarations and hook markers."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import KW_ONLY, dataclass
 
-#: 写在方法上的标记：该方法属于哪些阶段，值为阶段名的元组。
+from canary_framework.core.errors import DeclarationError
+
 PHASES = "__canary_phases__"
+TARGET = "__canary_target__"
 
 
+@dataclass(frozen=True, slots=True, eq=False)
 class Phase:
-    """A lifecycle stage, and the decorator that marks its hooks.
+    """A stage, shared by identity across all its hooks.
 
-    阶段对象可调用，调用的效果是给方法打上本阶段的标记::
-
-        @start
-        async def connect(self) -> None: ...
-
-    同一个方法可以属于多个阶段，同一个类的同一个阶段可以有多个方法。
-
-    :param name: 阶段名。作用域以它为键记录每个单元在该阶段上的状态。
-    :param after: 前驱阶段。声明之后，本阶段在某个单元上运行之前，该单元的前驱阶段
-        必须已经完成，否则抛出 :class:`LifecycleError`。
-    :param leave: 离开本阶段时运行的阶段。本阶段的钩子获取的东西由它的钩子释放：``leave()``
-        运行它们；一个单元在本阶段失败或被取消时也立即运行它们。``start`` 的 *leave* 是
-        ``stop``。
+    after 指向唯一前驱。leave 指向配对释放动作，在正常退出和部分获取失败时都执行。
+    多个单元协作时应导入同一个阶段对象。名字只用于诊断。
     """
 
-    __slots__ = ("after", "leave", "name")
+    name: str
+    _: KW_ONLY
+    after: Phase | None = None
+    leave: Phase | None = None
 
-    def __init__(
-        self, name: str, *, after: Phase | None = None, leave: Phase | None = None
-    ) -> None:
-        self.name = name
-        self.after = after
-        self.leave = leave
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise DeclarationError("a phase needs a non-empty name")
+        for link in (self.after, self.leave):
+            if link is not None and not isinstance(link, Phase):
+                raise DeclarationError(f"{self}: after and leave must be phases")
 
     def __call__[F: Callable[..., object]](self, fn: F) -> F:
-        """Mark *fn* as a hook of this phase, and return it unchanged.
-
-        给 *fn* 打上本阶段的标记，原样返回。
-        """
-        setattr(fn, PHASES, (*getattr(fn, PHASES, ()), self.name))
+        """Mark a hook without wrapping it."""
+        phases = getattr(fn, PHASES, ())
+        if self in phases:
+            raise DeclarationError(f"duplicate {self} hook on {fn!r}")
+        setattr(fn, PHASES, (*phases, self))
         return fn
 
     def __repr__(self) -> str:

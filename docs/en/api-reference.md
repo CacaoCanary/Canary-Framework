@@ -11,7 +11,7 @@ from canary_framework import (
     Context, Key,                                 # one execution
     Running, Entry, entry_of,                     # ongoing work
     init, start, stop, Phase,                     # phases
-    enter, leave, Scope, scope_of, deps_of,       # engine
+    Scope, scope_of, deps_of,                     # engine
     CanaryError, DeclarationError, ConstructionError,
     CircularDependencyError, LifecycleError,      # exceptions
 )
@@ -38,9 +38,9 @@ The unit base class. Subclass it and you have a unit.
 
 | Member | Description |
 |---|---|
-| `async init()` | Enter the `init` phase, dependencies first. |
-| `async start()` | Enter the `start` phase. On failure, releases what it brought up before raising. Raises `LifecycleError` if `init()` has not run. |
-| `async stop()` | Stop this unit unless a dependent is starting, running or stopping, then try its dependencies the same way. On the root, the whole graph. Idempotent. |
+| `async init()` | Validate the plan and initialize the graph in dependency order. |
+| `async start()` | Advance to the target after initialization. Unwind on failure. |
+| `async stop()` | Close admission, unwind in reverse, and end the instance. Idempotent. |
 | `async __aenter__()` | Calls `init()` then `start()`, reclaiming and re-raising on failure. Returns self. |
 | `async __aexit__(...)` | Calls `stop()`; never suppresses the exception. |
 
@@ -81,74 +81,43 @@ A phase. Calling it marks a method as one of its hooks.
 
 | Parameter | Description |
 |---|---|
-| `name` | The phase name; the scope keys each unit's state in the phase by it. |
-| `after` | The predecessor phase. Entering before it has been entered raises `LifecycleError`. |
-| `leave` | The phase whose hooks run when this one is left: by `leave()`, and at once for a unit that fails or is cancelled while entering. `start`'s is `stop`. |
+| `name` | Diagnostic label. A name identifies a single phase object per graph. |
+| `after` | The unique predecessor. All units finish it before this stage. |
+| `leave` | A matching exit action for normal shutdown, partial failure and cancellation. |
 
-```python
-rollback = Phase("rollback")
-migrate = Phase("migrate", after=init, leave=rollback)
-```
+### `class Service(Canary, target=phase)`
 
-## Engine
-
-`unit.init()` and `unit.start()` call `enter(unit, init)` and `enter(unit, start)`
-respectively and still return `None`. `unit.stop()` calls `leave(unit, start)`. Call `enter`
-directly to obtain the handle for this round.
-
-### `async enter(unit, phase) -> Entry`
-
-Enter `phase` across `unit`'s dependency graph: dependencies first, then the unit's own hooks.
-One unit runs one phase exactly once; independent units enter concurrently. The graph is
-checked first — a cycle, or a unit that has not entered the predecessor phase, is reported
-before any hook runs. A failure does not cancel other units; when `phase` has a `leave`, a unit
-that fails runs its leave hooks at once, and the call releases what it brought up before
-raising.
+`target` is an inherited minimum readiness stage, defaulting to `start`. The actual graph selects the deepest compatible target.
+Only the root drives the lifecycle. `init()`, `start()` and `stop()` return `None`.
+Conflicting declarations raise `DeclarationError`. Driving a child, reusing a finished root or skipping initialization raises `LifecycleError`.
 
 ### `Running(work)`, `Entry` and `entry_of(unit, phase=start)` {#entry}
 
 | API | Meaning |
 |---|---|
 | `return Running(work)` | After establishing readiness, an entry hook hands over a coroutine or a separate `asyncio.Task` on this loop. The engine schedules the coroutine or adopts the task. The phase must declare `leave`. |
-| `entry_of(unit, phase=start)` | Get the current ready entry. Raises `LifecycleError` before readiness or after leaving. A saved handle keeps its original result across restarts. |
+| `entry_of(unit, phase=start)` | Get the current ready entry. Raises `LifecycleError` before readiness or after leaving. A saved handle keeps its original result after shutdown. |
 | `entry.done()` | All local work for this round has ended, including failure and cancellation. Immediately true without ongoing work. |
 | `await entry.wait()` | Wait for all local tasks, repeatedly if needed. Cancelling a waiter leaves the tasks alone. Returns `None` on success, raises a single failure directly or groups multiple failures. Cancellation without failure raises `asyncio.CancelledError`. |
 
 Waiting leaves resources in place. On exit, the engine includes task failures that `wait()`
 has yet to report alongside any leave hook errors. [Run the receiver example](lifecycle.md#entry).
 
-### `async leave(unit, phase)`
-
-Leave `phase` on `unit`: the unit first — skipped, without an error, while a dependent is
-entering, entered or leaving — then each of its dependencies the same way. Runs the hooks of
-`phase.leave`. On the root, the whole graph. Waits for the unit to finish entering if it is
-still entering. One failing hook does not stop the rest; the errors are raised together as an
-`ExceptionGroup`. Raises `LifecycleError` when `phase` declares no `leave`.
-
-```python
-await enter(unit, migrate)
-await leave(unit, migrate)      # runs @rollback
-```
-
 ### `class Scope`
 
-The state one run shares.
-
-| Attribute | Description |
+| Inspection | Meaning |
 |---|---|
-| `instances` | `dict[type, object]`, type to shared instance. |
-| `graph` | `dict[type, tuple[type, ...]]`, the dependency graph: each unit's dependencies, in topological order. |
-| `dependents` | `dict[type, list[type]]`, the graph's reverse edges. |
-| `tracks` | `dict[tuple[type, str], Track]`, each unit's state in each phase. |
-| `known` | `dict[str, Phase]`, the phases entered in this scope. |
-
-`graph`, `dependents`, `tracks` and `known` are for inspection; their shape is not covered by the
-[compatibility promise](versioning.md#public-api).
+| `root` | The sole driver of this scope. |
+| `instances`, `graph` | Read-only instance table and dependency graph in topological order. |
+| `ready` | The final target has been reached and shutdown has not begun. |
+| `closing` | Shutdown has been requested. Stays true after cleanup. |
+| `accepting(unit)` | Whether `Context` can start on this unit, including local task checks. |
+| `phase_results()` | Iterate over unit keys, stage names and diagnostic snapshots without exception objects. |
 
 | Method | Description |
 |---|---|
 | `instance(cls)` | The single instance of that type in this scope, constructed on first use. |
-| `adopt(unit)` | Register an instance into this scope. |
+| `adopt(unit)` | Set the root of a fresh scope. |
 | `provide(cls, unit)` | Make `unit` the instance of `cls` for the whole graph. Call before the lifecycle begins. |
 | `resolve(cls)` | The type standing in for `cls`: a provided unit's type, or `cls`. |
 | `key_of(unit)` | The type `unit` is registered under: for a provided unit, the type it replaces. |
