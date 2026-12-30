@@ -103,6 +103,79 @@ one use on the entry unit. Existing dependency edges protect its pool. Tests can
   errors become notes on that exception. If a commit fails after successful work, the
   remaining managers and the caller see the commit failure.
 
+### Cancellation during release
+
+Managers enter and exit in the owning task. For example, a `ContextVar` token must be reset
+in the original context. If cancellation interrupts `__aexit__`, Canary annotates the exception
+and continues unwinding outer managers. It never retries a possible commit. Cancellation alone
+cannot tell you whether that commit took effect.
+
+When a driver allows another task to return a lease, the manager can wait for the return to
+finish before propagating cancellation. Cancelling `asyncio.wait` leaves the work intact.
+A single `shield` would let the outer scope exit while work was still running.
+
+<!-- verify -->
+```python title="return_lease.py"
+import asyncio
+from contextlib import asynccontextmanager
+
+from canary_framework import Canary, Context, stop
+
+
+class Pool(Canary):
+    @stop
+    def close(self):
+        print("pool closed")
+
+
+async def put_back():
+    await asyncio.sleep(0)
+    print("returned")
+
+
+@asynccontextmanager
+async def lease():
+    try:
+        yield
+    finally:
+        work = asyncio.create_task(put_back())
+        cancelled = None
+        while not work.done():
+            try:
+                await asyncio.wait([work])
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        work.result()
+        if cancelled is not None:
+            raise cancelled
+
+
+async def request(pool):
+    async with Context(pool) as ctx:
+        await ctx.enter(lease())
+        asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+
+
+async def main():
+    async with Pool() as pool:
+        try:
+            await asyncio.create_task(request(pool))
+        except asyncio.CancelledError:
+            print("cancelled")
+
+
+asyncio.run(main())
+```
+
+```text title="python return_lease.py"
+returned
+cancelled
+pool closed
+```
+
+A failed return surfaces through `work.result()`. Set a driver timeout and discard a broken
+connection. Task-affine drivers need their own cancellation and failure handling.
+
 ## Web lifetimes
 
 `App` registers the entire HTTP request or WebSocket connection. HTTP handling enters

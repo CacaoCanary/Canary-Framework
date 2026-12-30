@@ -8,7 +8,6 @@ from weakref import ref
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.entry import FINISHED, Entry
-from canary_framework.core.flow.graph import compile_plan
 from canary_framework.core.flow.invoke import invoke
 from canary_framework.core.flow.leave import _hook_scope, driver, shutdown
 from canary_framework.core.flow.scope import Scope, Timing
@@ -21,7 +20,7 @@ async def initialize(unit: object, default: Phase) -> None:
     if scope._sealed or scope._depth > 1 or (scope._depth == 1 and scope._opening):
         raise LifecycleError("cannot initialize a started or finished graph")
     if scope._plan is None:
-        scope._plan = compile_plan(scope.key_of(unit), scope.resolve, default)
+        scope._compile(default)
     if not scope._depth:
         await _advance(scope, 1)
 
@@ -70,6 +69,7 @@ async def _advance(scope: Scope, limit: int) -> None:
                     await asyncio.wait([cleanup])
                 except asyncio.CancelledError:
                     continue
+            scope._closing = None
             for issue in cleanup.result():
                 exc.add_note(f"during rollback: {issue!r}")
                 if isinstance(exc, asyncio.CancelledError):
@@ -139,7 +139,7 @@ async def _step(
                     entry._require_active()
                     dependencies.append(entry)
         started = perf_counter()
-        unit = scope.instance(key)
+        unit = scope._acquire(key)
         # 进入第一个钩子之前先认领回收责任，失败和取消也要归还已获取的资源。
         scope._partial[key] = False
         for hook in hooks_of(unit, phase):

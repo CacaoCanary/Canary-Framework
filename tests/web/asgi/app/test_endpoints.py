@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from dataclasses import FrozenInstanceError
 
 import pytest
 from pydantic import BaseModel
@@ -170,3 +171,13 @@ async def test_openapi_preserves_nested_routes_and_query_defaults() -> None:
     }
     assert set(paths["/api/readers"]["post"]["responses"]) == {"201", "415", "422"}
     assert set(paths["/api/readers/{reader_id}"]["delete"]["responses"]) == {"204", "422"}
+
+
+async def test_documentation_cannot_rewrite_the_dispatch_plan() -> None:
+    async with Library() as app:
+        create = next(e for e in app.endpoints if e.name == "ReaderApi.create")
+        with pytest.raises(FrozenInstanceError):
+            create.status = 500  # type: ignore[misc]
+        with pytest.raises(FrozenInstanceError):
+            create.params[0].source = "query"  # type: ignore[misc]
+        assert create.status == 201 and create.params[0].source == "body"

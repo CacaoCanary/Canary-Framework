@@ -22,6 +22,11 @@ drive child units or invoke stages manually.
 | Manually enter and leave a custom stage | Declare `target=phase` with `after` and `leave` as shown below. |
 | Create matching phase names in several modules | Import the same immutable object from a shared module. |
 | Use `Scope.track()`, `Scope.tracks` or mutate the instance table | Use `ready`, `accepting(unit)`, `phase_results()` and `provide()` before initialization. |
+| `Scope().adopt(root)` or `scope.instance(T)` | Establish the root with `scope_of(root)`. Declare `dep(T)` and read `scope.instances[T]` after initialization. |
+| Register unused doubles or read a dependency before initialization | Provide only keys reachable in the final graph. Early reads raise `LifecycleError`. Unreachable doubles fail initialization. |
+| Return a manager from an `Inject` provider expecting automatic entry | `return` passes a value. Remove `@contextmanager` or `@asynccontextmanager` from single-yield providers, or use `return await ctx.enter(factory())` in an async provider. |
+| Save `call_next` for later or run it in another task | Directly `await call_next(connection)` in the middleware task. Use `asyncio.timeout` for a time limit. |
+| Assign to fields of `Endpoint` or `Param` | Change the endpoint declaration and build a fresh app. |
 
 The top-level package and `canary_framework.core` no longer export `enter` or `leave`.
 `Context.enter(manager)` still borrows resources for a single execution. All three lifecycle methods return `None`.

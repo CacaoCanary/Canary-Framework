@@ -20,6 +20,11 @@
 | 手动进入和离开自定义阶段 | 单元声明 `target=阶段`，通过 `after`、`leave` 配对，见下例 |
 | 从多个模块分别创建同名 Phase | 从公共模块导入同一个不可变对象 |
 | 使用 `Scope.track()`、`Scope.tracks` 或修改实例字典 | 使用 `ready`、`accepting(unit)`、`phase_results()` 和初始化前的 `provide()` |
+| `Scope().adopt(root)`、`scope.instance(T)` | 用 `scope_of(root)` 建立根。用 `dep(T)` 声明依赖，初始化后从 `scope.instances[T]` 读取 |
+| 预先登记未使用的替身，或在初始化前通过 `dep` 读取 | 只提供最终依赖图能到达的键。启动前读依赖会抛出 `LifecycleError`，不可达的替身会让初始化失败 |
+| `Inject` 提供者直接返回管理器，期待框架自动进入 | 普通 `return` 传值。移除提供者的 `@contextmanager` 或 `@asynccontextmanager`，保留单次 `yield`，或在异步提供者中 `return await ctx.enter(factory())` |
+| 保存 `call_next`，在其他任务或中间件返回后使用 | 在当前中间件任务中直接 `await call_next(connection)`。限制超时可以用 `asyncio.timeout` |
+| 修改 `Endpoint` 或 `Param` 字段 | 在接口声明中修改参数、状态码或文档元数据，再构造新应用 |
 
 `enter` 和 `leave` 已从顶层和 `canary_framework.core` 移除。`Context.enter(manager)` 继续负责执行内的资源。
 `init()`、`start()`、`stop()` 均返回 `None`。即使在初始化前调用 `stop()`，这个实例也会结束。

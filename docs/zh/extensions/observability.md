@@ -140,6 +140,11 @@ asyncio.run(main())
 `True` 才能通过。超时或抛出异常时只公开 `{"ready": false}`。统一超时由
 `monitor.check_timeout` 指定，默认 1 秒。阻塞式驱动也应自行设置超时，取消等待无法终止运行中的线程。
 
+每个检查在 `Context(scope.root)` 中运行。这样检查 `self.db.ping` 时，哪怕数据库与监控单元
+同属一个根、互相没有直接依赖，根也会等检查结束才开始回收。独立根的资源需要另行登记。
+超时立即返回未就绪。旧检查仍在退出时，后续探针也返回未就绪，避免堆积更多检查。
+停机要等同步线程实际返回，因此驱动超时也决定了最慢的停机路径。
+
 ## 请求标识和完成事件
 
 `canary_framework.web` 和 `canary_framework.web.asgi.app` 导出同一个 `request_id()`。

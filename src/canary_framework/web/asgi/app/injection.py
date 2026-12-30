@@ -8,16 +8,11 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable
-from contextlib import (
-    AbstractAsyncContextManager,
-    AbstractContextManager,
-    asynccontextmanager,
-    contextmanager,
-)
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import KW_ONLY, dataclass
 from typing import Any, Literal
 
-from canary_framework.core import Canary, Context, DeclarationError
+from canary_framework.core import Context, DeclarationError
 from canary_framework.web.asgi.app.sync import run_sync
 
 type Lifetime = Literal["request", "call"]
@@ -28,7 +23,7 @@ class Inject:
     """Resolve a provider once per request or WebSocket connection.
 
     在形参上写 ``Annotated[User, Inject(current_user)]``。提供者可以是同步或异步函数、
-    单次 yield 的生成器、上下文管理器工厂，或路由单元显式依赖的可调用单元的类型。
+    单次 yield 的生成器，或路由单元显式依赖的可调用单元的类型。
     同一提供者在本次请求内只运行一次。默认资源保持到响应发送完毕；指定
     ``scope="call"`` 则在调用完成、响应发出前回收，适合事务。
     """
@@ -58,17 +53,10 @@ def resolver(call: Callable[..., Any]) -> Resolver:
 
         async def provide(arguments: dict[str, Any], ctx: Context) -> Any:
             if asynchronous:
-                value = await call(**arguments)
-            else:
-                value = await run_sync(call, **arguments)
-                if inspect.isawaitable(value):
-                    value = await value
-            # 已有的单元和执行都有明确归属，不能交给请求重新进入、提前释放。
-            if isinstance(value, Canary | Context):
-                return value
-            if isinstance(value, AbstractAsyncContextManager | AbstractContextManager):
-                return await ctx.enter(value)
-            return value
+                return await call(**arguments)
+            value = await run_sync(call, **arguments)
+            # 返回值只传递数据。只有 yield 或显式 enter 才交出清理责任。
+            return await value if inspect.isawaitable(value) else value
 
         return provide
 

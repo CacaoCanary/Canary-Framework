@@ -44,8 +44,8 @@ def test_declarations_are_stable_and_observation_does_not_drive() -> None:
         start(start(lambda: None))
     unit = Canary()
     assert not list(scope_of(unit).phase_results())
-    with pytest.raises(LifecycleError):
-        scope_of(unit).adopt(Canary())
+    assert not hasattr(scope_of(unit), "adopt")
+    assert not hasattr(scope_of(unit), "instance")
 
 
 async def test_nested_target_and_wrapper_have_the_same_order_as_a_root() -> None:
@@ -126,16 +126,16 @@ async def test_replacement_selects_the_deepest_target_under_its_original_key() -
         scope.provide(Fake, fake)
     with pytest.raises(LifecycleError):
         scope.provide(Store, Fake())
-    with pytest.raises(LifecycleError):
-        await fake.stop()
+    assert Store not in scope.instances
     async with root:
+        with pytest.raises(LifecycleError):
+            await fake.stop()
         assert events == ["warm", "online"]
         assert entry_of(fake, online).done()
         assert scope.key_of(fake) is Store
         assert scope.resolve(Store) is Fake
         assert not scope.entered(Phase("online"))
-        with pytest.raises(LifecycleError):
-            scope.instance(Canary)
+        assert Canary not in scope.instances
         with pytest.raises(LifecycleError):
             scope.provide(Canary, Canary())
 

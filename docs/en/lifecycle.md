@@ -180,6 +180,10 @@ alive. Concurrent stops share cleanup. Stopping again is safe.
 | Already finished | Run no more hooks |
 | Called on a child or from a hook waiting for itself | Raise `LifecycleError` |
 
+If the last task awaiting `stop()` is cancelled, draining continues. The loop exception
+handler receives any subsequent shutdown failures once. If waiters remain, they receive
+the errors instead. Later calls to `stop()` never replay old failures.
+
 ## Starting again {#starting-again}
 
 Each instance runs once. After shutdown, startup failure or cancellation, construct a new root and

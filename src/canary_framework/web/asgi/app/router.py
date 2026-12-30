@@ -147,14 +147,11 @@ class Table:
     组织的前缀树上，查找成本取决于访问的候选节点数。先试静态段、再试参数段，
     所以静态段靠左的模板优先——``/books/new`` 先于 ``/books/{book_id}``，``/a/b/{y}`` 先于
     ``/a/{x}/c``。尾斜杠严格区分。
-
-    :ivar endpoints: 全部接口，按加入的顺序。
     """
 
-    __slots__ = ("_dynamic", "_static", "direct", "endpoints")
+    __slots__ = ("_dynamic", "_static", "direct")
 
     def __init__(self) -> None:
-        self.endpoints: list[Endpoint] = []
         self.direct: dict[tuple[str, str], Endpoint] = {}
         self._static: dict[str, _Methods] = {}
         self._dynamic = _Node()
@@ -190,7 +187,6 @@ class Table:
         # 接口与拦截器均不需要请求对象时，可以等到流式发送或错误处理时再创建。
         if not chain and not endpoint.params and endpoint._awaits and route.method != WEBSOCKET:
             self.direct[path, route.method] = endpoint
-        self.endpoints.append(endpoint)
         return endpoint
 
     def find(self, path: str) -> tuple[_Methods, tuple[str, ...]] | None:

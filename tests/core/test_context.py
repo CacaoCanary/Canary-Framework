@@ -374,3 +374,39 @@ async def test_closing_out_of_order_does_not_corrupt_the_current_context() -> No
                 await parent.__aexit__(None, None, None)
             assert Context.current() is child
         assert Context.current() is parent
+
+
+async def test_interrupted_exit_stays_on_owner_is_not_replayed_and_reaches_outer_resource() -> None:
+    events: list[str] = []
+    entered = asyncio.Event()
+
+    @contextmanager
+    def transaction() -> Iterator[None]:
+        try:
+            yield
+        except asyncio.CancelledError:
+            events.append("rollback")
+            raise
+
+    @asynccontextmanager
+    async def lease() -> AsyncIterator[None]:
+        owner = asyncio.current_task()
+        yield
+        assert asyncio.current_task() is owner
+        events.append("exit")
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def request() -> None:
+        async with Context() as ctx:
+            await ctx.enter(transaction())
+            await ctx.enter(lease())
+
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(request())
+        await entered.wait()
+        task.cancel("interrupt")
+        with pytest.raises(asyncio.CancelledError, match="interrupt") as caught:
+            await task
+        assert "exit not retried" in caught.value.__notes__[0]
+        assert events == ["exit", "rollback"]

@@ -87,4 +87,5 @@ async with running(TelemetryDaemon) as daemon:
 它做的只是"从一张图上按类型取回单元"，所以不限于测试：在别的 Web 框架的接口里取单元时用的
 也是它，见 [Web 服务器](server.md)。
 
-图在第一次进入生命周期时才建立；在那之前取一个尚不存在的单元会抛出 `LookupError`。
+初始化前，`unit(root, T)` 只能找到根。此时读取候选替身也会抛出 `LookupError`。
+如果最终计划不包含某个替换键，`running` 在执行首个钩子之前抛出 `DeclarationError`。

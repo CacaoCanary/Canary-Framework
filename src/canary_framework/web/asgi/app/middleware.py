@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -128,22 +129,28 @@ def _signature(step: Middleware, name: str, arity: int) -> None:
         raise DeclarationError(f"{type(step).__name__}.{name}: {exc}") from exc
 
 
-def _next[C: Connection, T](
-    original: C, handler: Callable[[C], Awaitable[T]]
-) -> Callable[[C], Awaitable[T]]:
-    """Bind a one-shot continuation to the original connection."""
-    called = False
+class _Next[C: Connection, T]:
+    """A continuation is valid only in its own middleware frame and task."""
 
-    async def call_next(connection: C) -> T:
-        nonlocal called
+    __slots__ = ("pending",)
+
+    def __init__(self, connection: C, handler: Callable[[C], Awaitable[T]]) -> None:
+        self.pending: tuple[asyncio.Task[Any] | None, C, Callable[[C], Awaitable[T]]] | None = (
+            asyncio.current_task(),
+            connection,
+            handler,
+        )
+
+    async def __call__(self, connection: C) -> T:
+        if self.pending is None:
+            raise RuntimeError("call_next() was already called or the middleware has exited")
+        task, original, handler = self.pending
         if connection is not original:
             raise RuntimeError("call_next() needs the original connection")
-        if called:
-            raise RuntimeError("call_next() was already called")
-        called = True
+        if asyncio.current_task() is not task:
+            raise RuntimeError("call_next() must run in the middleware task")
+        self.pending = None
         return await handler(connection)
-
-    return call_next
 
 
 async def answer(request: Request, chain: Chain, handler: CallNext, index: int = 0) -> Response:
@@ -154,7 +161,11 @@ async def answer(request: Request, chain: Chain, handler: CallNext, index: int =
     async def following(current: Request) -> Response:
         return await answer(current, chain, handler, index + 1)
 
-    response = await chain[index].handle(request, _next(request, following))
+    step = _Next(request, following)
+    try:
+        response = await chain[index].handle(request, step)
+    finally:
+        step.pending = None
     if not isinstance(response, Response):
         raise TypeError(f"{type(chain[index]).__name__}.handle() must return Response")
     return response
@@ -169,4 +180,8 @@ async def connect(socket: WebSocket, chain: Chain, handler: SocketNext, index: i
     async def following(current: WebSocket) -> None:
         await connect(current, chain, handler, index + 1)
 
-    await chain[index].handle_websocket(socket, _next(socket, following))
+    step = _Next(socket, following)
+    try:
+        await chain[index].handle_websocket(socket, step)
+    finally:
+        step.pending = None

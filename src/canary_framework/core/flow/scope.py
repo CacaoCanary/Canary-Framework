@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from canary_framework.core.errors import ConstructionError, LifecycleError
+from canary_framework.core.errors import ConstructionError, DeclarationError, LifecycleError
 from canary_framework.core.flow.entry import FINISHED, Entry
-from canary_framework.core.flow.graph import Plan
+from canary_framework.core.flow.graph import Plan, compile_plan
 from canary_framework.core.meta.dep import SCOPE
 from canary_framework.core.meta.phase import Phase, start
 
@@ -57,10 +57,13 @@ class Scope:
     partial 中存在该键即承担回收责任，值为真表示已局部就绪。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, root: object) -> None:
+        self._root = root
         self._instances: dict[type, object] = {}
         self._keys: dict[int, type] = {}
-        self._root: object | None = None
+        self._provided: dict[type, object] = {}
+        _check_unowned(root)
+        self._attach(type(root), root)
         self._plan: Plan | None = None
         self._depth = 0
         self._partial: dict[type, bool] = {}
@@ -68,6 +71,7 @@ class Scope:
         self._managed = False
         self._sealed = False
         self._closing: asyncio.Task[list[Exception]] | None = None
+        self._waiters = 0
         self._hooks: set[asyncio.Task[Any]] = set()
         self._finishing: set[asyncio.Task[Any]] = set()
         self._entries: dict[type, dict[Phase, Entry]] = {}
@@ -80,7 +84,7 @@ class Scope:
         return MappingProxyType(self._instances)
 
     @property
-    def root(self) -> object | None:
+    def root(self) -> object:
         """The only unit allowed to drive this scope."""
         return self._root
 
@@ -152,42 +156,60 @@ class Scope:
                 },
             )
 
-    def instance(self, cls: type) -> object:
-        """Return or construct the instance registered under this key."""
-        if cls not in self._instances:
-            if (self._sealed and (self._opening is None or self._opening.done())) or (
-                self._plan and cls not in self.graph
-            ):
-                raise LifecycleError(f"{cls.__name__} is outside this lifecycle")
-            unit = _construct(cls)
-            self._register(cls, unit)
-        return self._instances[cls]
+    def _compile(self, default: Phase) -> None:
+        # 替身可能改变可达图。验证全部声明及归属后再接管，期间没有 await。
+        try:
+            plan = compile_plan(type(self._root), self.resolve, default)
+            for key, unit in self._provided.items():
+                if key not in plan.graph:
+                    raise DeclarationError(
+                        f"provided {key.__name__} is not reachable from the root"
+                    )
+                _check_unowned(unit)
+            for key, unit in self._provided.items():
+                self._attach(key, unit)
+        except BaseException:
+            # 拒绝在丢失替身后重试同一个根，以免意外启动真实依赖。
+            self._sealed = True
+            self._discard_candidates()
+            raise
+        self._provided.clear()
+        self._plan = plan
 
-    def _register(self, cls: type, unit: object) -> None:
-        if cls in self._instances:
-            raise LifecycleError(f"this scope already has a {cls.__name__}")
-        if id(unit) in self._keys:
-            raise LifecycleError("one instance cannot be registered under two keys")
-        if getattr(unit, SCOPE, None) is not None:
-            raise LifecycleError(f"{type(unit).__name__} already belongs to another scope")
+    def _discard_candidates(self) -> None:
+        for key, unit in self._provided.items():
+            if key in self._instances:
+                del self._instances[key]
+                setattr(unit, SCOPE, None)
+            del self._keys[id(unit)]
+        self._provided.clear()
+
+    def _acquire(self, key: type) -> object:
+        """Called only for a key selected by the compiled layer."""
+        if key not in self._instances:
+            unit = _construct(key)
+            _check_unowned(unit)
+            self._attach(key, unit)
+        return self._instances[key]
+
+    def _attach(self, key: type, unit: object) -> None:
         setattr(unit, SCOPE, self)
-        self._instances[cls] = unit
-        self._keys[id(unit)] = cls
-
-    def adopt(self, unit: object) -> None:
-        """Attach the root of a new scope."""
-        if self._root is not None:
-            raise LifecycleError("this scope already has a root")
-        self._register(type(unit), unit)
-        self._root = unit
+        self._instances[key] = unit
+        self._keys[id(unit)] = key
 
     def provide[T](self, cls: type[T], unit: T) -> None:
-        """Install a replacement before the graph is compiled."""
+        """Propose a replacement. Only a validated plan takes ownership."""
         if not isinstance(unit, cls):
             raise TypeError(f"provide({cls.__name__}, ...): {unit!r} is not a {cls.__name__}")
         if self._plan or self._sealed:
             raise LifecycleError("provide replacements before the lifecycle begins")
-        self._register(cls, unit)
+        if cls in self._instances or cls in self._provided:
+            raise LifecycleError(f"this scope already has a {cls.__name__}")
+        if id(unit) in self._keys:
+            raise LifecycleError("one instance cannot be registered under two keys")
+        _check_unowned(unit)
+        self._provided[cls] = unit
+        self._keys[id(unit)] = cls
 
     def key_of(self, unit: object) -> type:
         """The declared type key, including for a provided subclass."""
@@ -195,17 +217,19 @@ class Scope:
 
     def resolve(self, cls: type) -> type:
         """Resolve a key without constructing the unit."""
-        unit = self._instances.get(cls)
+        unit = (self._instances if self._plan else self._provided).get(cls)
         return cls if unit is None else type(unit)
 
 
 def scope_of(unit: object) -> Scope:
     """Return the existing scope or establish a fresh root."""
     scope: Scope | None = getattr(unit, SCOPE, None)
-    if scope is None:
-        scope = Scope()
-        scope.adopt(unit)
-    return scope
+    return Scope(unit) if scope is None else scope
+
+
+def _check_unowned(unit: object) -> None:
+    if getattr(unit, SCOPE, None) is not None:
+        raise LifecycleError(f"{type(unit).__name__} already belongs to another scope")
 
 
 def entry_of(unit: object, phase: Phase = start) -> Entry:

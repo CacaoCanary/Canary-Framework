@@ -6,11 +6,16 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Coroutine
 from dataclasses import dataclass
 from typing import Any
+from weakref import WeakValueDictionary
 
 from canary_framework.core.errors import LifecycleError
+
+# 同一工作可能经 task 或它包装的协程交给不同根。索引不得延长任务的寿命。
+_claimed: WeakValueDictionary[int, asyncio.Task[Any]] = WeakValueDictionary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +27,33 @@ class Running:
     """
 
     work: Coroutine[Any, Any, object] | asyncio.Task[Any]
+
+    async def _claim(self, *, paired: bool) -> asyncio.Task[Any]:
+        work = self.work
+        if isinstance(work, asyncio.Task):
+            if work is asyncio.current_task() or work.get_loop() is not asyncio.get_running_loop():
+                raise LifecycleError("Running needs a separate task on this event loop")
+            coro = work.get_coro()
+        else:
+            coro = work
+        identity = coro if coro is not None else work
+        key = id(identity)
+        owner = _claimed.get(key)
+        if owner is not None and (owner is work or owner.get_coro() is identity):
+            raise LifecycleError("Running work already belongs to a phase")
+        if inspect.iscoroutine(work) and inspect.getcoroutinestate(work) != inspect.CORO_CREATED:
+            raise LifecycleError("Running requires a fresh coroutine or its task")
+        if not paired:
+            # 先排除别人的任务，再清理本次错误移交的工作。
+            if isinstance(work, asyncio.Task):
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+            else:
+                work.close()
+            raise LifecycleError("Running requires an entering phase with a leave phase")
+        task = work if isinstance(work, asyncio.Task) else asyncio.create_task(work)
+        _claimed[key] = task
+        return task
 
 
 class Entry:
@@ -35,10 +67,6 @@ class Entry:
     def __init__(self) -> None:
         # 每个任务只接管一次，按声明顺序报告。值标记该任务的错误是否已交给调用者。
         self._tasks: dict[asyncio.Task[Any], bool] = {}
-
-    def _add(self, work: Coroutine[Any, Any, object] | asyncio.Task[Any]) -> None:
-        task = work if isinstance(work, asyncio.Task) else asyncio.create_task(work)
-        self._tasks[task] = False
 
     def done(self) -> bool:
         """All local work has finished, including failure or cancellation."""

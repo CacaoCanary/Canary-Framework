@@ -326,3 +326,72 @@ async def test_a_retained_successful_result_does_not_pin_the_graph_via_hook_cont
     assert reference() is None
     assert result.done()
     await result.wait()
+
+
+@pytest.mark.parametrize("use_task", [True, False])
+async def test_running_is_an_exclusive_transfer_even_across_roots(use_task: bool) -> None:
+    work = asyncio.Event().wait()
+    shared = asyncio.create_task(work) if use_task else work
+
+    class Service(Canary):
+        @start
+        def launch(self) -> Running:
+            return Running(shared)
+
+    class WrongPhase(Canary):
+        @init
+        def launch(self) -> Running:
+            return Running(shared)
+
+    class Alias(Canary):
+        @start
+        def launch(self) -> Running:
+            return Running(work)
+
+    async with Service() as first:
+        entry = entry_of(first)
+        for other in (Service(), WrongPhase(), Alias()):
+            with pytest.raises(LifecycleError, match="already belongs"):
+                async with other:
+                    pytest.fail("a second phase took ownership")
+            async with Context(first):
+                assert not entry.done()
+    assert entry.done()
+
+
+async def test_repeated_transfer_during_one_phase_rolls_back_the_first_hook() -> None:
+    task = asyncio.create_task(asyncio.Event().wait())
+
+    class Twice(Canary):
+        @start
+        def first(self) -> Running:
+            return Running(task)
+
+        @start
+        def again(self) -> Running:
+            return Running(task)
+
+    with pytest.raises(LifecycleError, match="already belongs"):
+        async with Twice():
+            pytest.fail("a second hook took ownership")
+    assert task.cancelled()
+
+
+async def test_started_external_coroutine_is_not_stolen_by_running() -> None:
+    work = asyncio.Event().wait()
+    external = asyncio.create_task(work)
+    await asyncio.sleep(0)
+
+    class Service(Canary):
+        @start
+        def run(self) -> Running:
+            return Running(work)
+
+    try:
+        with pytest.raises(LifecycleError, match="fresh"):
+            async with Service():
+                pytest.fail("the external task is still using this coroutine")
+        assert not external.done()
+    finally:
+        external.cancel()
+        await asyncio.gather(external, return_exceptions=True)

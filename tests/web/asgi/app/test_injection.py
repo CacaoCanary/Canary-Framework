@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Iterator, MutableMapping
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from typing import Annotated, Any
 
 import httpx
 import pytest
 from pydantic import Field
 
-from canary_framework import Canary, DeclarationError, LifecycleError, dep, start
+from canary_framework import Canary, Context, DeclarationError, LifecycleError, dep, start
 from canary_framework.test import running
 from canary_framework.web.asgi.app import (
     App,
@@ -246,7 +246,6 @@ async def test_send_failure_never_attempts_a_second_response() -> None:
         assert app.session.events[-3:] == ["exit", "ClientDisconnect", "close"]
 
 
-@asynccontextmanager
 async def broken() -> AsyncIterator[str]:
     try:
         yield "ready"
@@ -434,3 +433,52 @@ async def test_returning_a_unit_does_not_enter_its_application_lifetime_again() 
 
     async with Site() as app, _client(app) as client:
         assert (await client.get("/")).json() == 0
+
+
+class Handle:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    def __enter__(self) -> Handle:
+        self.events.append("enter")
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.events.append("exit")
+
+
+class Handles(Canary):
+    def __init__(self) -> None:
+        self.shared = Handle()
+
+    def __call__(self) -> Handle:
+        return self.shared
+
+
+async def acquire(ctx: Context) -> Handle:
+    return await ctx.enter(Handle())
+
+
+async def test_return_never_transfers_ownership_even_for_a_manager_returning_itself() -> None:
+    acquired: list[Handle] = []
+
+    class Site(App):
+        handles = dep(Handles)
+
+        @get
+        async def home(
+            self,
+            shared: Annotated[Handle, Inject(Handles)],
+            local: Annotated[Handle, Inject(acquire)],
+        ) -> int:
+            assert shared is self.handles.shared
+            assert not shared.events
+            assert local.events == ["enter"]
+            acquired.append(local)
+            return 1
+
+    async with Site() as app, _client(app) as client:
+        for _ in range(2):
+            assert (await client.get("/")).json() == 1
+        assert not app.handles.shared.events
+        assert [handle.events for handle in acquired] == [["enter", "exit"]] * 2

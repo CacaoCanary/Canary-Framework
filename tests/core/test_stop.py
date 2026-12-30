@@ -9,6 +9,7 @@ import pytest
 from canary_framework import (
     Canary,
     CircularDependencyError,
+    Context,
     LifecycleError,
     dep,
     init,
@@ -153,9 +154,10 @@ async def test_a_missing_predecessor_is_reported_before_any_hook_runs() -> None:
     service = tracked("service", log, config)
 
     root = service()
-    only_config = scope_of(root).instance(config)
+    scope = scope_of(root)
     with pytest.raises(LifecycleError):
-        await only_config.init()  # type: ignore[attr-defined]
+        _ = root.d0  # type: ignore[attr-defined]
+    assert config not in scope.instances
     with pytest.raises(LifecycleError, match="@init has not run"):
         await root.start()
     assert log == [], "config did not start while service could not"
@@ -364,3 +366,50 @@ async def test_a_timeout_interrupts_a_hook_but_remaining_cleanup_continues() -> 
             await service.stop()
     await service.stop()
     assert log == ["service.stop", "database.stop", "config.stop"]
+
+
+@pytest.mark.parametrize("other_waiter", [True, False])
+async def test_shutdown_errors_have_one_receiver_even_when_the_initiator_leaves(
+    other_waiter: bool,
+) -> None:
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    reports: list[BaseException] = []
+    reported = asyncio.Event()
+    failure = RuntimeError("close failed")
+
+    def handle(_: object, record: dict[str, object]) -> None:
+        error = record["exception"]
+        assert isinstance(error, BaseException)
+        reports.append(error)
+        reported.set()
+
+    class Pool(Canary):
+        @stop
+        def close(self) -> None:
+            raise failure
+
+    loop.set_exception_handler(handle)
+    try:
+        async with asyncio.timeout(2), Pool() as pool:
+            async with Context(pool):
+                first = asyncio.create_task(pool.stop())
+                second = asyncio.create_task(pool.stop()) if other_waiter else None
+                await asyncio.sleep(0)
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            if second is not None:
+                with pytest.raises(ExceptionGroup) as caught:
+                    await second
+                assert caught.value.exceptions == (failure,)
+                assert not reports
+            else:
+                await reported.wait()
+                assert len(reports) == 1
+                assert isinstance(reports[0], ExceptionGroup)
+                assert reports[0].exceptions == (failure,)
+            await pool.stop()
+        assert len(reports) == int(not other_waiter)
+    finally:
+        loop.set_exception_handler(previous)

@@ -92,5 +92,6 @@ first argument can be any unit of the graph.
 All it does is return a unit of a graph by its type, so it is not limited to tests: it is also
 how another web framework's endpoints reach a unit; see [Web server](server.md).
 
-The graph is built when the lifecycle first begins; asking for a unit that is not there yet
-raises `LookupError`.
+Before initialization, `unit(root, T)` can find only the root. Looking up a candidate double
+raises `LookupError`. A replacement key missing from the final plan causes `running` to
+raise `DeclarationError` before any hook runs.

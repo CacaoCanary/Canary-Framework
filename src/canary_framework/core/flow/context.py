@@ -234,9 +234,16 @@ class Context:
                 else:
                     manager.__exit__(kind, error, tb)
             except BaseException as exc:
+                if exc is error:
+                    continue
+                # 不能重放可能已提交的 __aexit__，也不能把任务绑定的管理器移到其他任务。
+                if isinstance(exc, asyncio.CancelledError):
+                    (error if error is not None else exc).add_note(
+                        f"Context cleanup cancelled in {type(manager).__qualname__}, exit not retried"
+                    )
                 if error is None:
                     error = exc
-                elif exc is not error:
+                else:
                     error.add_note(f"during Context cleanup: {exc!r}")
         return error
 

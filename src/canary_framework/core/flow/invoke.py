@@ -6,11 +6,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 from collections.abc import Callable
 
-from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.entry import Entry, Running
 from canary_framework.core.flow.scope import Scope
 from canary_framework.core.meta.phase import Phase
@@ -26,19 +24,8 @@ async def invoke(hook: Callable[[], object], scope: Scope, key: type, phase: Pha
         result = await result
     if not isinstance(result, Running):
         return
-    work = result.work
-    if isinstance(work, asyncio.Task) and (
-        work is asyncio.current_task() or work.get_loop() is not asyncio.get_running_loop()
-    ):
-        raise LifecycleError("Running needs a separate task on this event loop")
-    if phase.leave is None:
-        if isinstance(work, asyncio.Task):
-            work.cancel()
-            await asyncio.gather(work, return_exceptions=True)
-        else:
-            work.close()
-        raise LifecycleError("Running requires an entering phase with a leave phase")
+    task = await result._claim(paired=phase.leave is not None)
     entries = scope._entries.setdefault(key, {})
     if phase not in entries:
         entries[phase] = Entry()
-    entries[phase]._add(work)
+    entries[phase]._tasks[task] = False

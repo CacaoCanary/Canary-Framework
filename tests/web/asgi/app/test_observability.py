@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
@@ -10,6 +11,7 @@ import httpx
 import pytest
 
 from canary_framework import Canary, Phase, dep, init, start, stop
+from canary_framework.test import running
 from canary_framework.web.asgi import Application
 from canary_framework.web.asgi.app import App, Monitor, Request, RequestEvent, get, request_id
 from canary_framework.web.asgi.server import Server
@@ -406,3 +408,85 @@ async def test_lifespan_is_forwarded_without_recording() -> None:
     await monitor.wrap(monitor.management())({"type": "lifespan"}, read, capture)
     assert seen == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
     assert not events
+
+
+async def test_probe_holds_siblings_until_actual_completion() -> None:
+    events: list[str] = []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class Store(Canary):
+        async def ping(self) -> bool:
+            entered.set()
+            await release.wait()
+            events.append("ping")
+            return True
+
+        @stop
+        def close(self) -> None:
+            events.append("store")
+
+    class Host(Canary):
+        monitor = dep(Monitor)
+        store = dep(Store)
+
+        @stop
+        def close(self) -> None:
+            events.append("host")
+
+    async with asyncio.timeout(2), Host() as host:
+        host.monitor.add_check(host.store.ping)
+        probe = asyncio.create_task(host.monitor.ready())
+        await entered.wait()
+        stopping = asyncio.create_task(host.stop())
+        await asyncio.sleep(0)
+        assert not await host.monitor.ready()
+        assert not events
+        release.set()
+        assert not await probe
+        await stopping
+    assert events == ["ping", "host", "store"]
+
+
+async def test_timed_out_thread_keeps_borrow_until_it_really_returns() -> None:
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    events: list[str] = []
+
+    class Host(Canary):
+        monitor = dep(Monitor)
+
+        def ping(self) -> bool:
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(3)
+            events.append("ping")
+            return True
+
+        @stop
+        def close(self) -> None:
+            events.append("close")
+
+    async with asyncio.timeout(2), Host() as host:
+        host.monitor.check_timeout = 0.05
+        host.monitor.add_check(host.ping)
+        probe = asyncio.create_task(host.monitor.ready())
+        try:
+            await entered.wait()
+            assert not await probe
+            assert not await host.monitor.ready()
+            stopping = asyncio.create_task(host.stop())
+            await asyncio.sleep(0)
+            assert not stopping.done() and not events
+        finally:
+            release.set()
+        await stopping
+    assert events == ["ping", "close"]
+
+
+async def test_passive_snapshot_does_not_make_a_monitor_a_root() -> None:
+    class Host(Canary):
+        monitor = dep(Monitor)
+
+    monitor = Monitor()
+    assert monitor.snapshot() == []
+    async with running(Host, {Monitor: monitor}) as service:
+        assert service.monitor is monitor

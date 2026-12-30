@@ -97,6 +97,77 @@ pool closed
   失败和取消会传到每层资源。若清理也失败，原异常保留，额外失败写入异常备注。
   如果业务成功而提交失败，提交错误会传给其余资源和调用方。
 
+### 取消恰好发生在归还期间
+
+进入和退出管理器必须在同一任务中完成，例如进入时创建的 `ContextVar` 令牌只能在原上下文中重置。
+若取消打断 `__aexit__`，框架给异常加上备注，继续退出外层管理器。它不会重试可能已经提交的操作。
+因此，收到取消异常时不能据此判断事务究竟有没有提交。
+
+如果驱动允许独立任务归还连接，可以让管理器自己等到归还操作结束，再传播取消。
+这里的 `asyncio.wait` 只取消等待，保留工作任务。单独用一次 `shield` 会让外层在工作结束前退出。
+
+<!-- verify -->
+```python title="return_lease.py"
+import asyncio
+from contextlib import asynccontextmanager
+
+from canary_framework import Canary, Context, stop
+
+
+class Pool(Canary):
+    @stop
+    def close(self):
+        print("pool closed")
+
+
+async def put_back():
+    await asyncio.sleep(0)
+    print("returned")
+
+
+@asynccontextmanager
+async def lease():
+    try:
+        yield
+    finally:
+        work = asyncio.create_task(put_back())
+        cancelled = None
+        while not work.done():
+            try:
+                await asyncio.wait([work])
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        work.result()
+        if cancelled is not None:
+            raise cancelled
+
+
+async def request(pool):
+    async with Context(pool) as ctx:
+        await ctx.enter(lease())
+        asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+
+
+async def main():
+    async with Pool() as pool:
+        try:
+            await asyncio.create_task(request(pool))
+        except asyncio.CancelledError:
+            print("cancelled")
+
+
+asyncio.run(main())
+```
+
+```text title="python return_lease.py"
+returned
+cancelled
+pool closed
+```
+
+这个例子让归还失败直接可见。生产环境还要给驱动设置期限，归还失败时丢弃连接。
+要求任务亲和性的驱动应使用其自身的取消和故障处理机制。
+
 ## Web 里的边界
 
 `App` 自动登记整条 HTTP 请求或 WebSocket 连接。一次 HTTP 处理先进入 `request`，再进入

@@ -30,6 +30,7 @@ _JSON = "application/json"
 _JSON_SUFFIX = re.compile(r"application/[!#$%&'*+.^_`|~0-9a-z-]+\+json")
 
 
+@dataclasses.dataclass(frozen=True, slots=True, eq=False, init=False)
 class Param:
     """One parameter of an endpoint: where its value comes from, and what it is validated as.
 
@@ -44,18 +45,16 @@ class Param:
     :ivar default: 默认值；没有默认值时是 ``inspect.Parameter.empty``。
     """
 
-    __slots__ = (
-        "_json",
-        "_many",
-        "_provider",
-        "_validate",
-        "_where",
-        "alias",
-        "annotation",
-        "default",
-        "name",
-        "source",
-    )
+    name: str
+    source: str
+    alias: str
+    annotation: Any
+    default: Any
+    _provider: _Provider | None
+    _where: str
+    _many: bool
+    _json: bool
+    _validate: Callable[[Any], Any]
 
     def __init__(
         self,
@@ -68,13 +67,13 @@ class Param:
         *,
         alias: str | None = None,
     ) -> None:
-        self.name = name
-        self.source = source
-        self.alias = alias or name
-        self.annotation = annotation
-        self.default = default
-        self._provider = provider
-        self._where = where
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "alias", alias or name)
+        object.__setattr__(self, "annotation", annotation)
+        object.__setattr__(self, "default", default)
+        object.__setattr__(self, "_provider", provider)
+        object.__setattr__(self, "_where", where)
         if source in ("request", "websocket", "context", "inject"):
             return
         if isinstance(default, list | dict | set | bytearray):
@@ -83,8 +82,8 @@ class Param:
                 "Use None and create a value in the function, or use an immutable tuple."
             )
         inner = base_type(non_nullable(annotation))
-        self._many = typing.get_origin(inner) in _MANY or inner in _MANY
-        self._json = source == "body" and inner is not bytes
+        object.__setattr__(self, "_many", typing.get_origin(inner) in _MANY or inner in _MANY)
+        object.__setattr__(self, "_json", source == "body" and inner is not bytes)
         if source == "file":
             if inner is not UploadFile and inner != list[UploadFile]:
                 raise DeclarationError(f"{where}: {name} expects UploadFile or list[UploadFile]")
@@ -93,7 +92,9 @@ class Param:
             adapter = TypeAdapter(annotation)
         except Exception as exc:
             raise DeclarationError(f"{where}: cannot validate {name}: {annotation!r}") from exc
-        self._validate = adapter.validate_json if self._json else adapter.validate_python
+        object.__setattr__(
+            self, "_validate", adapter.validate_json if self._json else adapter.validate_python
+        )
 
     @property
     def inputs(self) -> tuple[Param, ...]:
@@ -112,6 +113,7 @@ class Param:
         return f"<Param {self.name} from {self.source}>"
 
 
+@dataclasses.dataclass(frozen=True, slots=True, eq=False, init=False)
 class Endpoint:
     """A bound method, with the plan for calling it from a request.
 
@@ -150,51 +152,57 @@ class Endpoint:
         ``async def``、有 ``body`` 或 ``Request`` 形参，HTTP 接口有 ``WebSocket`` 形参。
     """
 
-    __slots__ = (
-        "_awaits",
-        "_dump",
-        "_providers",
-        "_validate_response",
-        "call",
-        "method",
-        "name",
-        "params",
-        "path",
-        "returns",
-        "status",
-    )
+    call: Callable[..., Any]
+    method: str
+    path: str
+    status: int
+    name: str
+    params: tuple[Param, ...]
+    returns: Any
+    _awaits: bool
+    _providers: tuple[_Provider, ...]
+    _validate_response: Callable[[Any], Any] | None
+    _dump: Callable[[Any], bytes]
 
     def __init__(
         self, call: Callable[..., Any], route: Route, path: str, path_names: tuple[str, ...]
     ) -> None:
-        self.call = call
-        self.method = route.method
-        self.path = path
-        self.status = route.status
-        self.name = where = getattr(call, "__qualname__", repr(call))
-        self._awaits = inspect.iscoroutinefunction(call)
+        where = getattr(call, "__qualname__", repr(call))
+        awaits = inspect.iscoroutinefunction(call)
         socket = route.method == WEBSOCKET
-        if socket and not self._awaits:
+        if socket and not awaits:
             raise DeclarationError(f"{where}: a WebSocket endpoint must be 'async def'")
         plan = _Plan(socket, path_names, getattr(call, "__self__", None))
-        self.params, hints = plan.parameters(call, where)
-        unbound = [name for name in path_names if name not in plan.bound]
-        if unbound:
-            raise DeclarationError(f"{where}: no parameter for the path parameter {unbound[0]!r}")
-        self._providers = tuple(plan.providers.values())
-        self.returns = hints.get("return", Any)
-        self._validate_response: Callable[[Any], Any] | None = None
+        params, hints = plan.parameters(call, where)
+        for name in path_names:
+            if name not in plan.bound:
+                raise DeclarationError(f"{where}: no parameter for the path parameter {name!r}")
+        returns = hints.get("return", Any)
+        validate = None
+        dump: Callable[[Any], bytes]
         if route.validate_response:
-            if self.returns is Any or self.returns is Response:
+            if returns is Any or returns is Response:
                 raise DeclarationError(f"{where}: validate_response needs a response annotation")
             try:
-                adapter = TypeAdapter(self.returns)
+                adapter = TypeAdapter(returns)
             except Exception as exc:
                 raise DeclarationError(f"{where}: cannot validate return annotation") from exc
-            self._validate_response = adapter.validate_python
-            self._dump: Callable[[Any], bytes] = adapter.dump_json
+            validate = adapter.validate_python
+            dump = adapter.dump_json
         else:
-            self._dump = _dumper(self.returns)
+            dump = _dumper(returns)
+
+        object.__setattr__(self, "call", call)
+        object.__setattr__(self, "method", route.method)
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "status", route.status)
+        object.__setattr__(self, "name", where)
+        object.__setattr__(self, "params", params)
+        object.__setattr__(self, "returns", returns)
+        object.__setattr__(self, "_awaits", awaits)
+        object.__setattr__(self, "_providers", tuple(plan.providers.values()))
+        object.__setattr__(self, "_validate_response", validate)
+        object.__setattr__(self, "_dump", dump)
 
     def __repr__(self) -> str:
         return f"<Endpoint {self.method} {self.path} -> {self.name}>"

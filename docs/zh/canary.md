@@ -161,7 +161,11 @@ async with service:
 之后图中所有 `dep(Database)` 都取回这个实例，它按自身的类型参与生命周期：运行自己的钩子，
 自己声明的依赖先进入。
 
-作用域里已经有 `Database` 时，或实例不是 `Database` 时，登记会被拒绝。给依赖属性赋值
+`provide` 只接受尚未归属的实例，每个键和实例都只能登记一次。只有整张计划校验通过后，
+替身才出现在 `scope.instances` 中。不可达的替换会抛出 `DeclarationError`，根就此结束。
+初始化前不要对候选替身调用 `scope_of(fake)`，这会将它确定为另一张图的根。
+
+给依赖属性赋值
 （`service.database = ...`）会抛 `AttributeError`：赋值只会改到这一个属性，图中其余单元
 仍然取回原来的实例。
 

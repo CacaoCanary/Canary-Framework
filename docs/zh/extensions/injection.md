@@ -84,8 +84,19 @@ Hello, Ada
 
 ## 回收时机
 
-提供者可以返回同步或异步上下文管理器，也可以自己用一次 `yield` 提供值。每个作用域内
-后获取的资源先回收。提供者直接返回一个 `Canary` 实例时，单元的生命周期仍由应用图负责。
+普通 `return` 只传值。返回共享的客户端或池时，即使它有 `__aenter__`，请求也不会进入或关闭它。
+需要随请求归还的资源，可以用一次 `yield` 提供，或在异步提供者中显式登记。
+
+```python
+from canary_framework import Context
+
+
+async def connection(ctx: Context):
+    return await ctx.enter(pool.borrow())
+```
+
+即使管理器返回自身，也只进入、退出各一次。每个作用域内后获取的资源先回收。
+提供者本身使用 `yield` 时，直接写生成器函数，去掉 `@contextmanager` 或 `@asynccontextmanager`。
 
 | 声明 | 何时退出 | 适合的资源 |
 |---|---|---|

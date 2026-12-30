@@ -15,10 +15,11 @@ from time import perf_counter, time
 from typing import Any
 from uuid import uuid4
 
-from canary_framework.core import Canary, init, scope_of
+from canary_framework.core import Canary, Context, init, scope_of
 from canary_framework.web import REQUEST_ID
 from canary_framework.web.asgi import Application, connection_context, dispatch
 from canary_framework.web.asgi.app.http import Response
+from canary_framework.web.asgi.app.sync import run_sync
 
 type _Message = MutableMapping[str, Any]
 type _Receive = Callable[[], Awaitable[_Message]]
@@ -86,6 +87,7 @@ class Monitor(Canary):
 
     def __init__(self) -> None:
         self._checks: list[_Check] = []
+        self._draining: set[asyncio.Task[bool]] = set()
         self._listeners: list[Callable[[RequestEvent], None]] = []
         self._active = {"http": 0, "websocket": 0}
         self._errors = {"http": 0, "websocket": 0}
@@ -111,27 +113,40 @@ class Monitor(Canary):
 
     async def ready(self) -> bool:
         """Check readiness while running, checking again for a drain during the probe."""
-        if not self._managed or not self._accepting:
+        if not self._managed or not self._accepting or self._draining:
             return False
         scope = scope_of(self)
         if not scope.accepting(self):
             return False
+        if not self._checks:
+            return True
+        # 检查可以借用同图内的兄弟单元。根的退出先于整张图的其他节点。
+        tasks = [asyncio.create_task(self._check(scope.root, check)) for check in self._checks]
         try:
-            async with asyncio.timeout(self.check_timeout):
-                healthy = await asyncio.gather(*(self._check(check) for check in self._checks))
-        except TimeoutError:
-            return False
-        return scope.accepting(self) and self._accepting and all(healthy)
+            done, pending = await asyncio.wait(tasks, timeout=self.check_timeout)
+        finally:
+            # 超时结束的是探针响应。阻塞线程仍需在自己的 Context 内归还借用。
+            for task in tasks:
+                if not task.done():
+                    self._draining.add(task)
+                    task.add_done_callback(self._draining.discard)
+                    task.cancel()
+        return (
+            not pending
+            and self._accepting
+            and scope.accepting(self)
+            and scope.accepting(scope.root)
+            and all(not task.cancelled() and task.result() for task in done)
+        )
 
     @staticmethod
-    async def _check(check: _Check) -> bool:
+    async def _check(root: object, check: _Check) -> bool:
         try:
-            result = (
-                check() if inspect.iscoroutinefunction(check) else await asyncio.to_thread(check)
-            )
-            if inspect.isawaitable(result):
-                result = await result
-            return result is True
+            async with Context(root):
+                result = check() if inspect.iscoroutinefunction(check) else await run_sync(check)
+                if inspect.isawaitable(result):
+                    result = await result
+                return result is True
         except Exception:
             # 探针只公开是否可用，异常细节可能包含连接串。
             return False
@@ -289,6 +304,8 @@ class Monitor(Canary):
 
         使用图内编号区分同名单元，只取类名和阶段信息，不访问实例属性和异常。
         """
+        if not self._managed:
+            return []
         scope = scope_of(self)
         ids = {cls: index for index, cls in enumerate(scope.graph)}
         units: list[dict[str, Any]] = [

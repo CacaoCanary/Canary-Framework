@@ -166,8 +166,12 @@ async with service:
 Every `dep(Database)` in the graph now returns that instance, and it takes part in the
 lifecycle as its own type: its own hooks run, and the dependencies it declares enter first.
 
-Providing is refused once the scope already holds a `Database`, and when the instance is not a
-`Database`. Assigning to a dependency attribute (`service.database = ...`) raises
+`provide` accepts only unowned instances of the requested type. Each key and object can be
+registered once. Replacements appear in `scope.instances` after the whole plan validates.
+An unreachable key raises `DeclarationError` and ends that root. Calling `scope_of(fake)`
+before initialization would establish the candidate as a separate root.
+
+Assigning to a dependency attribute (`service.database = ...`) raises
 `AttributeError`: it would change only that one attribute, leaving the rest of the graph on
 the original.
 

@@ -93,7 +93,7 @@ class Database(Canary):
 
 | API | 含义 |
 |---|---|
-| `return Running(work)` | 进入钩子完成就绪条件后交出协程或当前事件循环上的独立 `asyncio.Task`。协程由内核启动，已有任务直接移交。阶段须声明 `leave`。 |
+| `return Running(work)` | 进入钩子完成就绪条件后交出协程或当前事件循环上的独立 `asyncio.Task`。协程由内核启动，已有任务直接移交。阶段须声明 `leave`。同一任务或协程只能交出一次。 |
 | `entry_of(unit, phase=start)` | 取当前已进入阶段的句柄。未就绪或已经离开时抛出 `LifecycleError`。保留的句柄在退出后仍可观察。 |
 | `entry.done()` | 本单元这一轮的全部持续工作已结束，包括失败和取消。没有持续工作时直接为 `True`。 |
 | `await entry.wait()` | 等所有本地任务，可重复等待。取消等待者不会取消任务。正常结束返回 `None`，单个错误原样抛出，多个错误合并为异常组。只有取消而无失败时抛出 `asyncio.CancelledError`。 |
@@ -114,9 +114,7 @@ class Database(Canary):
 
 | 方法 | 说明 |
 |---|---|
-| `instance(cls)` | 返回该类型在本作用域内的唯一实例，首次取用时无参构造。 |
-| `adopt(unit)` | 给空作用域指定唯一的根。 |
-| `provide(cls, unit)` | 把 `unit` 登记为整张图上 `cls` 的实例。须在生命周期开始之前调用。 |
+| `provide(cls, unit)` | 初始化前指定候选替身。仅当整张图校验通过后才取得所有权。不可达的键抛出 `DeclarationError`。 |
 | `resolve(cls)` | `cls` 的实际类型：登记过替身时为替身的类型，否则为 `cls`。 |
 | `key_of(unit)` | `unit` 在本作用域内登记的类型；替身为它所替换的类型。 |
 | `entered(phase)` | 持有 `phase` 所获取东西的单元——已进入、尚未离开——以类型为键。 |

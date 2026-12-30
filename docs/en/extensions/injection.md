@@ -89,9 +89,20 @@ resolve postponed annotations.
 
 ## When resources are released
 
-Providers may return sync or async context managers, or yield a value exactly once. Each scope
-releases resources in reverse acquisition order. A provider returning a `Canary` instance
-directly leaves its lifetime under the control of the application graph.
+An ordinary `return` passes a value. A shared client or pool stays with its owner even when it
+implements `__aenter__`. For a request resource, yield once or register it in an async provider.
+
+```python
+from canary_framework import Context
+
+
+async def connection(ctx: Context):
+    return await ctx.enter(pool.borrow())
+```
+
+Even a manager returning itself enters and exits exactly once. Each scope releases resources
+in reverse order. For a single-yield provider, use the generator function directly without
+`@contextmanager` or `@asynccontextmanager`.
 
 | Declaration | Exit | Use for |
 |---|---|---|

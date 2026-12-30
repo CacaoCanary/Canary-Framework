@@ -37,8 +37,10 @@ async def close(unit: object) -> None:
     task = shutdown(scope)
     if task is None:
         return
+    scope._waiters += 1
     try:
         errors = await asyncio.shield(task)
+        scope._closing = None
     except asyncio.CancelledError:
         if owner:
             # 宿主期限可打断正在执行的退出钩子。不能遗弃任务的 finally 或取消排空。
@@ -47,6 +49,9 @@ async def close(unit: object) -> None:
             if pending := scope._hooks | scope._finishing:
                 await asyncio.wait(pending)
         raise
+    finally:
+        scope._waiters -= 1
+        _retire(scope, task)
     if errors:
         raise ExceptionGroup(f"{len(errors)} error(s) during shutdown", errors)
 
@@ -55,10 +60,27 @@ def shutdown(scope: Scope) -> asyncio.Task[list[Exception]] | None:
     """Seal synchronously, before handing cleanup to another task."""
     if not scope._sealed:
         scope._sealed = True
-        if scope._depth or scope._opening or scope._partial:
+        if scope._plan is None:
+            scope._discard_candidates()
+        elif scope._depth or scope._opening or scope._partial:
             scope._closing = asyncio.create_task(_release(scope))
-            scope._closing.add_done_callback(lambda _: setattr(scope, "_closing", None))
+            scope._closing.add_done_callback(lambda task: _retire(scope, task))
     return scope._closing
+
+
+def _retire(scope: Scope, task: asyncio.Task[list[Exception]]) -> None:
+    # 完成和最后一个等待者取消可能任意先后。正常返回的调用者已取走结果，
+    # 启动回滚的错误则由推进者附到原始失败上。
+    if scope._closing is not task or scope._waiters or not task.done():
+        return
+    scope._closing = None
+    if scope._opening is None and not task.cancelled() and (errors := task.result()):
+        task.get_loop().call_exception_handler(
+            {
+                "message": "Canary shutdown failed without a waiter",
+                "exception": ExceptionGroup("errors during shutdown", errors),
+            }
+        )
 
 
 async def _release(scope: Scope) -> list[Exception]:

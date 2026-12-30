@@ -144,6 +144,11 @@ coroutines run on the event loop. Every check must return `True`. A timeout or e
 only `{"ready": false}`. The shared timeout `monitor.check_timeout` defaults to one second.
 Configure timeouts on blocking drivers too, since cancelling the wait cannot stop a running thread.
 
+Each check runs in `Context(scope.root)`. This keeps sibling units such as a database alive
+until the check finishes. Borrow resources from a separate root explicitly. A timeout returns
+unready while the worker drains. New probes also return unready during this interval so they
+cannot pile up behind a stuck check. Shutdown waits for the actual thread to return.
+
 ## Request IDs and completion events
 
 `canary_framework.web` and `canary_framework.web.asgi.app` export the same `request_id()`.

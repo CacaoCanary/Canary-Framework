@@ -52,6 +52,30 @@ For each change, identify who owns the resource, who observes the outcome and wh
 | [Client](extensions/client.md) | Each started client unit owns one native HTTPX pool. Callers borrow `http` and response streams. Response cookies never accumulate across requests. | Target, authentication, retries and idempotency. Opt in per upstream to same-origin ID and budget forwarding. |
 | [Runtime](lifecycle.md#entry) | Each phase entry reports readiness and local completion separately. Cancelling an observer leaves the work running. Join local tasks before releasing dependencies. | Signals, restart, failure isolation and application exit policy. A root's `Entry` observes only its own work. |
 
+### Mechanisms we can remove
+
+| Design | Decision | Reason |
+| --- | --- | --- |
+| Adopt a root later or construct on lookup | Remove `Scope.adopt` and `Scope.instance`. Reading `dep` only looks up registered instances. | Only a reachable plan justifies construction. |
+| Take ownership at registration | `provide` proposes a replacement. Claim candidates together after validation and discard them on failure or early stop. | Replacements can change the reachable graph. |
+| Infer ownership from a returned manager | `return` passes a value. Use `yield` or explicit `Context.enter` to register cleanup. | A borrowed pool and a newly acquired handle may implement the same protocol. |
+| Create roots on inspection or duplicate endpoint lists | Idle monitors return an empty snapshot. Only `App.endpoints` stores the ordered list. | Inspection needs no driver rights. Dispatch and documentation share frozen `Endpoint` and `Param` fields. |
+| Save a middleware continuation for other tasks | `call_next` is local to the layer and task. Consumption or exit drops its references. | Replay after the request bypasses admission and resource tracking. |
+| Give probes a separate lifecycle | Checks use `Context(scope.root)` and the existing synchronous worker wait. | Root admission covers siblings. A slow check may delay shutdown of the entire graph. |
+
+`Guard` shares rejection rules across two protocols. `OpenAPI` combines routes and documentation.
+`request_id()` reads the same key. `running` and `unit` support tests. These helpers stay in
+extensions. HTTP methods and parameter sources share their respective compilation paths.
+None has a separate resource registry or scheduler.
+
+### Ordering that matters
+
+A `Worker` hands work to `Running` at `@start` and flushes a file in the task's `finally`.
+Shutdown calls `Worker.@stop` to signal the task, joins it, then closes `dep(Storage)`.
+Closing a field inside `Worker.@stop` could leave the task flushing a closed file.
+Even a declared dependency is insufficient if its storage opens at a later stage and
+closes earlier. Let the task own its file or choose stages that cover its entire use.
+
 ### Acceptance cases
 
 | Situation | Observable result | Regression tests |
@@ -65,6 +89,11 @@ For each change, identify who owns the resource, who observes the outcome and wh
 | A WebSocket is still receiving during shutdown | The server signals disconnect and waits for the request to finish before releasing the application's custom stage. | `tests/web/asgi/app/test_integration.py` |
 | Listener exits during registration | Direct dependents and stage barriers check ongoing work. A startup failure unwinds the entire graph. | `tests/web/asgi/server/test_server.py` |
 | Two ongoing tasks on one unit finish at different times | First exit closes local admission. `wait()` waits for both. Old handles keep their original result after shutdown. | `tests/core/test_entry.py` |
+| Unreachable replacement or a task offered to two roots | Reject invalid candidates before hooks. Reject the second owner without cancelling the task. | `tests/core/test_provide.py` and `test_entry.py` |
+| Last shutdown waiter cancelled | Report late failures once to the loop unless a waiter receives them. | `tests/core/test_stop.py` |
+| Cancellation interrupts release | Exit once in the original task. Outer managers see cancellation. See the [independent return example](context.md). | `tests/core/test_context.py` and `tests/test_docs.py` |
+| Returning an entered manager or timing out a probe thread | Exit the manager once. Keep the borrow until the thread finishes. | `tests/web/asgi/app/test_injection.py` and `test_observability.py` |
+| Short-circuiting middleware or reading the endpoint plan | Expired continuations cannot run. Public fields cannot rewrite dispatch. | `tests/web/asgi/app/test_middleware.py` and `test_endpoints.py` |
 | A protocol or dependency is added | The core still imports only the standard library. HTTPX stays in `web.client` and the other web extras install independently. | `tests/test_layering.py` |
 
 Start with a reproducible scenario and its failure outcome. Prefer composition when existing

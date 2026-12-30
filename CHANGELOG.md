@@ -14,13 +14,21 @@ This project follows Keep a Changelog and Semantic Versioning.
 - The public `enter` and `leave` functions are removed. Declare `target=phase` on a unit.
   The graph validates phase identities and targets before hooks run, then unwinds automatically.
   删除公开的 `enter`、`leave`。单元用 `target` 声明就绪阶段，初始化前校验阶段身份和目标，退出时自动配对回收。
-- Scope exposes read-only instance and graph views. Use `provide()` before initialization.
-  作用域提供只读的实例与图视图，替换依赖须在初始化前通过 `provide()` 登记。
+- `scope_of(root)` and `dep(T)` replace `Scope.adopt` and `Scope.instance`. The plan rejects
+  unreachable replacements before taking ownership. Only the scheduler constructs dependencies.
+  移除 `Scope.adopt` 和 `Scope.instance`。仅调度器构造依赖，接管替身前校验整张图的可达性。
+- `Inject` passes returned values through. Use a single `yield` or explicit `ctx.enter` for cleanup.
+  注入提供者的 `return` 只传值。需要回收时使用单次 `yield` 或显式 `ctx.enter`。
+- `call_next` is valid only in its middleware task until the layer exits. Compiled `Endpoint` and `Param` fields are frozen.
+  `call_next` 只在当前中间件任务和调用期间有效。编译后的 `Endpoint` 和 `Param` 字段只读。
 - This transition skips the advance warning release. See the [migration guide](docs/en/whats-new.md).
   本次兼容性例外不设提前告警版本，详见 [1.x → 2.0 迁移指南](docs/zh/whats-new.md)。
 
 ### Fixed
 
+- `Running` rejects a second owner. Readiness probes hold the root until checks actually finish.
+  Shutdown failures without a remaining waiter reach the event loop's exception handler.
+  `Running` 拒绝重复接管。就绪检查实际结束后才允许根回收。无人等待的停机错误交给事件循环的异常处理器。
 - Shutdown waits for in-flight acquisition and releases each shared dependency once after all users.
   The scheduler checks ongoing work across stage barriers and closes admission permanently on shutdown.
   停机等待在途获取结束，共享依赖在所有使用者退出后只释放一次。跨阶段检查持续工作，开始停机后永久关闭准入。

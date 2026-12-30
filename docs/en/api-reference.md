@@ -95,7 +95,7 @@ Conflicting declarations raise `DeclarationError`. Driving a child, reusing a fi
 
 | API | Meaning |
 |---|---|
-| `return Running(work)` | After establishing readiness, an entry hook hands over a coroutine or a separate `asyncio.Task` on this loop. The engine schedules the coroutine or adopts the task. The phase must declare `leave`. |
+| `return Running(work)` | After establishing readiness, an entry hook hands over a coroutine or a separate `asyncio.Task` on this loop. The engine schedules the coroutine or adopts the task. The phase must declare `leave`. Transfer each task or coroutine only once. |
 | `entry_of(unit, phase=start)` | Get the current ready entry. Raises `LifecycleError` before readiness or after leaving. A saved handle keeps its original result after shutdown. |
 | `entry.done()` | All local work for this round has ended, including failure and cancellation. Immediately true without ongoing work. |
 | `await entry.wait()` | Wait for all local tasks, repeatedly if needed. Cancelling a waiter leaves the tasks alone. Returns `None` on success, raises a single failure directly or groups multiple failures. Cancellation without failure raises `asyncio.CancelledError`. |
@@ -116,9 +116,7 @@ has yet to report alongside any leave hook errors. [Run the receiver example](li
 
 | Method | Description |
 |---|---|
-| `instance(cls)` | The single instance of that type in this scope, constructed on first use. |
-| `adopt(unit)` | Set the root of a fresh scope. |
-| `provide(cls, unit)` | Make `unit` the instance of `cls` for the whole graph. Call before the lifecycle begins. |
+| `provide(cls, unit)` | Propose a replacement before initialization. Ownership transfers after plan validation. An unreachable key raises `DeclarationError`. |
 | `resolve(cls)` | The type standing in for `cls`: a provided unit's type, or `cls`. |
 | `key_of(unit)` | The type `unit` is registered under: for a provided unit, the type it replaces. |
 | `entered(phase)` | The units holding what `phase` acquired — entered and not yet left — by type. |
