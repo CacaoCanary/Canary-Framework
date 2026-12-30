@@ -4,97 +4,163 @@ lab: lifecycle
 
 # Lifecycle
 
-If the cache fails to connect, do you close the database? Choose **Simulate failure**, then
-drag the slider or use the arrow keys. Arrows show execution order in this phase. Yellow
-marks work in progress, a check means ready, and a red cross signals failure.
+Canary distinguishes initialization, startup, and shutdown. An application drives the lifecycle through asynchronous
+methods on the root unit. Individual units participate through lifecycle callbacks. These callbacks have the same semantics
+whether a unit runs as a root or as a dependency. See [Lifecycle Methods and Callbacks](canary.md#hooks).
+
+## Lifecycle Callbacks {#entering}
+
+`init`, `start`, and `stop` are predefined `Phase` objects. A phase used as a decorator designates a method as a callback for that phase.
+
+| Callback | Invocation condition | Typical use |
+| --- | --- | --- |
+| `@init` | The unit's direct dependencies have completed initialization | Validate configuration, compile routes, or build an in-memory index |
+| `@start` | All units have initialized and this unit's dependencies have started | Open connections or start a listener |
+| `@stop` | The corresponding startup phase has begun and consumers have left it | Stop listening or close connections |
+
+Callbacks on the same class for a given phase run in definition order. A method can carry several phase markers.
+Canary awaits an awaitable return value. Synchronous callbacks run on the event loop thread, so avoid [blocking operations](patterns.md#blocking-work-in-hooks) in them.
+
+### Dependency Order and Phase Order
+
+The following diagram illustrates a service with two dependencies, `Database` and `Cache`, both of which depend on `Config`.
+It shows the order for normal shutdown and for a failure during startup.
 
 <!-- canary-graph -->
 
-This example assumes `Database` has already connected and has no other users. Actual I/O
-determines which branch finishes first. `Service` waits for both branches to succeed and
-exits before either dependency. [Run the failure example](#rollback).
+Each unit participates in a phase once. After `Config` completes the current phase, both independent branches can run concurrently.
+`Service` waits for both branches to complete the phase. On exit, `Service` releases its resources before either branch, and `Config` leaves last.
+There is no ordering guarantee between the two branches.
 
-## Phases
+The transition between phases imposes an additional constraint. Every unit must complete `init` before any `start` callback can run.
+For example, invalid cache settings prevent the data source from opening a connection even if its own configuration is valid.
 
-A phase is the name of one pass. The framework ships three:
+!!! important "Resources during initialization"
+    `init` has no corresponding leave phase. Acquire long-lived resources in `@start` and release them in `@stop`.
+    Resources used only for initialization can be managed with `with` or `async with` inside the `@init` method.
+
+## Driving the Lifecycle
+
+`async with root` invokes `init()` followed by `start()` on entry and `stop()` on exit.
+A host with separate startup and shutdown events can invoke these methods explicitly.
 
 ```python
-from canary_framework import init, start, stop
+async def run(root, serve):
+    await root.init()
+    await root.start()
+    try:
+        await serve(root)
+    finally:
+        await root.stop()
 ```
 
-Each phase doubles as a decorator. Import the same phase object wherever units share a stage.
+Calling `start()` before initialization completes raises a `LifecycleError`. The `finally` block handles shutdown after successful startup.
+If `start()` itself fails, Canary completes rollback before propagating the exception.
 
-```python
-class Database(Canary):
-    @init
-    def prepare(self) -> None: ...
+## Startup Failure and Rollback {#rollback}
 
-    @start
-    async def connect(self) -> None: ...
+Canary registers the corresponding cleanup operation before invoking the first startup callback of a unit.
+Consequently, a unit whose startup callback only partially completed still receives its exit callback.
+A unit prevented from starting by a failed dependency has no corresponding cleanup operation.
 
-    @stop
-    async def close(self) -> None: ...
-```
+The following example uses `Scope.phase_results()` to retrieve the startup and exit outcomes of each unit.
 
-One class may have several hooks in one phase; they run in definition order. One method may
-belong to several phases. Hooks may be synchronous or `async def` — the framework decides
-whether to await by looking at the return value, so a synchronous function returning a
-coroutine works too.
+<!-- verify -->
+```python title="rollback.py"
+import asyncio
 
-## Entering: dependencies first {#entering}
+from canary_framework import Canary, dep, scope_of, start, stop
 
-`await unit.init()` enters `init` across the graph: dependencies first, then the unit's own
-hooks.
 
-```python
-class Config(Canary): ...
+class Config(Canary):
+    pass
 
 
 class Database(Canary):
     config = dep(Config)
 
+    @start
+    async def connect(self):
+        await asyncio.sleep(0)
+        self.connected = True
+
+    @stop
+    def close(self):
+        self.connected = False
+
+
+class Cache(Canary):
+    config = dep(Config)
+
+    @start
+    def connect(self):
+        self.buffer = bytearray(16)
+        raise ConnectionError("cache offline")
+
+    @stop
+    def release(self):
+        self.buffer = None
+
 
 class Service(Canary):
-    database = dep(Database)
+    db = dep(Database)
+    cache = dep(Cache)
 
 
-await Service().init()      # Config -> Database -> Service
+async def main():
+    service = Service()
+    try:
+        async with service:
+            print("ready")
+    except ConnectionError as exc:
+        print(exc)
+        print("connected:", service.db.connected)
+        print("buffer:", service.cache.buffer)
+        for unit, phase, result in scope_of(service).phase_results():
+            if phase == "start":
+                print(unit.__name__, result["enter_result"], result["leave_result"])
+
+
+asyncio.run(main())
 ```
 
-Three properties:
-
-- **One unit runs one phase exactly once**, no matter how many units depend on it.
-- **Independent units enter concurrently**, so elapsed time tracks the graph's critical path
-  rather than the sum of all units.
-- **Nothing runs until the graph checks out.** The dependency graph is built first, so a cycle,
-  or a unit whose `@init` has not run before `start()`, is reported before any hook runs.
-
-## The barrier
-
-The return of `init()` is a barrier: every `@init` completes before any `@start` runs.
-
-```
-Config.init -> Database.init -> Service.init
-          ↓ barrier
-Config.start -> Database.start -> Service.start
+```text title="python rollback.py"
+cache offline
+connected: False
+buffer: None
+Config ok ok
+Database ok ok
+Cache failed ok
+Service blocked None
 ```
 
-This is what actually separates `@init` from `@start`. `@init` acquires nothing external, so a
-failure during its pass over the graph needs no reclamation; `@start` acquires, so it has a
-matching `@stop`.
+`Cache` has an entry outcome of `failed` and a leave outcome of `ok`. Its `release()` method freed the buffer allocated before the exception.
+The entry outcome of `blocked` for `Service` indicates that its dependencies prevented startup. Its leave outcome is `None`.
 
-Calling `start()` without `init()` raises:
+`Database` belongs to an independent branch. When a branch raises an ordinary exception, Canary lets independent branches complete
+the current phase before starting cleanup. A connection timeout can therefore affect how soon the caller receives a startup error.
+Phase records are grouped by unit. Their sequence does not establish the completion order of concurrent operations.
 
-```
-LifecycleError: @init has not run, call init() before start()
-```
+### Exception Propagation {#errors}
 
-## Readiness and completion {#entry}
+| Where it fails | What the caller sees |
+| --- | --- |
+| `@init` or `@start` | A single error propagates directly. The same error reached along multiple paths counts once. Independent errors form an exception group. |
+| Cleanup during rollback | The startup error remains primary with cleanup errors in `__notes__`. |
+| Both the `async with` body and a leave hook | The body exception carries a note about the ordinary shutdown error. |
+| A leave hook on normal exit | Cleanup continues, then raises an `ExceptionGroup` even for one ordinary error. |
 
-A receiver expects one message. A sender can post as soon as the inbox exists. If the start hook
-waits for that message, a sender that depends on the receiver never gets to start.
+Cancelling the task driving startup cancels unfinished entry tasks. Canary waits for them before releasing partially acquired resources.
+Rollback here means releasing resources. A [business transaction](extensions/injection.md#transactions) determines whether database writes stand.
 
-Return `Running(self.receive())` when the inbox is ready. Use `entry_of(receiver)` to observe completion. Notice when `closed` appears.
+## Readiness and Task Completion {#entry}
+
+For a component such as a message listener, successful startup means that the component can accept work.
+The task processing messages can continue until shutdown. Awaiting the receive loop in a startup callback would prevent
+dependent units from starting.
+
+Once subscription, binding, or other readiness requirements are satisfied, an entry callback can return `Running` to transfer a coroutine
+or an existing task to the framework. `entry_of()` returns an `Entry` for observing completion on a particular unit and phase.
 
 <!-- verify -->
 ```python title="entry.py"
@@ -156,106 +222,37 @@ If the root simply declares `receiver = dep(Receiver)`, use `await entry_of(root
 to observe the receiver. The [server entry point](extensions/server.md#process) waits for a
 signal or the listener to exit.
 
-**Who is affected when one task exits?** Several hooks on the same unit can return `Running`.
-Once any one ends, the unit stops admitting new contexts. Existing work can finish.
-`wait()` waits for all local tasks. A direct dependent still starting checks again after its hooks
-and rolls back if that work ended. Each stage barrier checks all work handed over so far. Once the graph is ready, the host decides how to respond to a task ending.
+### Effects of Task Completion
 
-**How does shutdown work?** The unit waits for active contexts to drain. Leave hooks can request
-a graceful shutdown and wait for acknowledgement. The core then cancels and joins any remaining
-tasks before releasing dependencies. Use a separate `Context(receiver)` per message. Holding one
-for the listener's whole lifetime can leave the stop hook waiting on the listener itself.
+Several callbacks on a unit can each return `Running`. When any one task finishes, the unit stops accepting new contexts.
+Existing executions can finish. `Entry.wait()` waits for all tasks submitted by the unit in that phase.
+Cancelling a waiter leaves those tasks running.
 
-## Stopping
+During startup, Canary checks ongoing tasks after a direct dependent's callbacks return and at each phase boundary.
+Premature termination causes startup to roll back. Once the application is ready, the host decides whether task completion should initiate shutdown.
 
-Only the root may stop the graph. A unit takes responsibility for cleanup before its first entry hook.
-Shutdown seals admission, waits for in-flight acquisition and releases stages in reverse order.
-Within a stage, consumers release before their dependencies. Existing contexts keep their dependencies
-alive. Concurrent stops share cleanup. Stopping again is safe.
+## Application Shutdown {#stopping}
 
-| When | Outcome |
-|---|---|
-| Before or just after initialization | End the instance without running `@stop` |
-| During registration | Wait for acquisition, unregister, then release lower stages |
-| Already finished | Run no more hooks |
-| Called on a child or from a hook waiting for itself | Raise `LifecycleError` |
+The root's `stop()` method first prevents new execution contexts from entering and waits for phase operations already in progress.
+Canary invokes leave callbacks in reverse phase order. Within a phase, each unit waits for its consumers to leave and then
+for its own [execution contexts](context.md) to finish.
 
-If the last task awaiting `stop()` is cancelled, draining continues. The loop exception
-handler receives any subsequent shutdown failures once. If waiters remain, they receive
-the errors instead. Later calls to `stop()` never replay old failures.
+Leave callbacks can request orderly termination of ongoing tasks. Canary then cancels and awaits remaining tasks before releasing dependencies.
+A message listener typically enters a separate `Context` for each message. Holding a context across the entire receive loop can cause a deadlock
+if the loop depends on a leave callback to signal termination.
 
-## Starting again {#starting-again}
+Concurrent calls to `stop()` share a cleanup operation. Subsequent calls neither invoke callbacks again nor replay earlier failures.
+If the last waiter is cancelled, the event loop exception handler receives any subsequent cleanup errors. See [Shutdown Timeouts](patterns.md#shutdown-timeout).
 
-Each instance runs once. After shutdown, startup failure or cancellation, construct a new root and
-fresh replacements. See [startup retries](patterns.md).
+### Starting Another Run {#starting-again}
 
-## Failure
+A root instance supports a single run. After shutdown, startup failure, or cancellation, construct a new root and new replacement instances.
+See [Startup Retries](patterns.md#retry) for separating retries from business operations.
 
-### Who gets a stop hook after partial startup? {#rollback}
+## Custom Phases {#custom-phases}
 
-Reduce the graph to `Service` and `Cache`. The cache allocates a buffer before its connection
-fails. Which of `Service.shutdown` and `Cache.release` will run?
-
-<!-- verify -->
-```python title="rollback.py"
-import asyncio
-
-from canary_framework import Canary, dep, start, stop
-
-
-class Cache(Canary):
-    @start
-    def connect(self):
-        self.buffer = bytearray(16)
-        print("cache: allocated")
-        raise ConnectionError("offline")
-
-    @stop
-    def release(self):
-        self.buffer = None
-        print("cache: released")
-
-
-class Service(Canary):
-    cache = dep(Cache)
-
-    @start
-    def serve(self):
-        print("service: started")
-
-    @stop
-    def shutdown(self):
-        print("service: stopped")
-
-
-async def main():
-    try:
-        async with Service():
-            print("ready")
-    except ConnectionError as exc:
-        print("caller:", exc)
-
-
-asyncio.run(main())
-```
-
-```text title="python rollback.py"
-cache: allocated
-cache: released
-caller: offline
-```
-
-`Cache` began acquisition while `Service` was still waiting. Only the cache needs matching cleanup.
-Independent branches may finish acquiring resources before the graph unwinds. Cancelling startup cancels
-unfinished entry tasks.
-
-A failure reached by multiple paths is reported once. A single startup failure propagates directly.
-Multiple failures form an exception group. Rollback errors become notes on the original failure.
-During normal shutdown, cleanup continues after a failed hook and raises an `ExceptionGroup` at the end.
-
-## Custom phases {#custom-phases}
-
-A process can publish its address after startup and withdraw it before closing its listener.
+An application can define additional phases with `Phase`. For example, service registration requires a listener to start before
+the service publishes its address. During shutdown, the service should withdraw the address before closing the listener.
 
 ```python
 from canary_framework import Canary, Phase, start
@@ -272,23 +269,11 @@ class Service(Canary, target=publish):
     async def unregister(self): ...
 ```
 
-`target` declares a minimum readiness stage. Canary follows `after` to select the longest required chain.
-Each stage runs dependencies first and the entire stage finishes before the next one starts.
-Unrelated targets fail before the first hook. Hooks outside the chosen chain stay dormant.
-`leave` releases resources on both success and failure. Business code decides when to commit or compensate.
+`after` specifies the predecessor of an entry phase. `leave` specifies its corresponding exit phase for both normal shutdown and partial startup.
+`target=publish` declares the minimum readiness requirement for the unit. This requirement remains in effect when another application
+embeds `Service` as a dependency. Decorating a method with `@publish` alone does not select the phase.
 
-See the [nested daemon and drain example](patterns.md#two-step-shutdown).
-
-## Hosting
-
-The framework knows nothing about shells. When the host takes an async context manager:
-
-```python
-@asynccontextmanager
-async def lifespan(_app):
-    async with Service():
-        yield
-```
-
-When the host takes paired start/stop callbacks, hand it `service.init`, `service.start` and
-`service.stop` directly.
+Canary selects the shortest chain of phases that satisfies every target in the graph.
+Incompatible targets on separate predecessor chains result in a `DeclarationError` before initialization callbacks run.
+Modules referring to the same phase should import the same `Phase` instance.
+For a complete example, see [Phased Shutdown](patterns.md#two-step-shutdown).

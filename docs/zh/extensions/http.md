@@ -1,10 +1,14 @@
 # HTTP 请求与响应
 
-## 请求体与断开
+接口可以直接声明经[参数绑定](app.md#parameters)处理的输入，或通过 `Request` 访问原始 HTTP 请求。
+前一种方式适合结构已知的输入。处理大文件、逐块转换内容或监测客户端断开时，应用可以直接控制读取过程。
+返回 `Response` 可以指定状态码、响应头以及字节内容或异步数据流。
 
-`await request.body()` 读取完整字节并缓存。需要逐块处理时，直接遍历 `request.stream()`。
+## 请求体的读取与大小限制
 
-同一段中文，字符数和字节数可能不同。把上限暂时设为 6 字节，看看第几个字会触发限制。运行这个例子需要 `pip install "canary-framework[app]" httpx`。
+`await request.body()` 读取并缓存完整的请求体。`request.stream()` 逐块提供字节，适合一次性处理。
+两种方式都按字节数计算 `max_body_size`。以下应用将上限设为 6 字节，以说明字符数与字节数的区别。
+示例需要 `canary-framework[app]` 和 `httpx`。
 
 <!-- verify -->
 ```python title="count_bytes.py"

@@ -1,7 +1,8 @@
 # 日志
 
-在程序入口配置一次 Python `logging`。已有配置的项目只需设置日志级别，业务模块照常使用
-`logging.getLogger(__name__)`。Canary 不调用 `basicConfig`，也不会安装处理器或修改根日志器。
+Canary 通过 Python 标准库的 `logging` 模块记录生命周期事件、Web 请求和出站调用。
+日志配置由宿主应用管理。框架不会调用 `basicConfig`，也不会安装处理器或修改根日志器。
+应用可以统一设置 `canary_framework` 日志器的级别，也可以为某一模块单独配置。
 
 ```python
 import logging
@@ -10,7 +11,7 @@ logging.basicConfig(format="%(levelname)s %(name)s %(message)s")
 logging.getLogger("canary_framework").setLevel(logging.INFO)
 ```
 
-例如，`GET /orders/42?token=abc` 命中 `/orders/{order_id}` 时，你可能看到这样的输出。
+例如，`GET /orders/42?token=abc` 命中 `/orders/{order_id}` 时，访问日志记录路由模板。
 
 ```text
 INFO canary_framework.core.lifecycle OrdersApp.start ok (0.08 ms)
@@ -18,7 +19,18 @@ INFO canary_framework.web.access GET /orders/{order_id} 200 ok (1.23 ms)
 INFO canary_framework.core.lifecycle OrdersApp.stop ok (0.04 ms)
 ```
 
-## 选择要看的记录
+## 生命周期日志的记录范围
+
+`canary_framework.core.lifecycle` 在单元完成一次阶段操作时记录执行结果。只有已经开始执行的
+操作才会产生记录。在[启动失败的示例](lifecycle.md#rollback)中，日志包含 `Cache.start failed`
+和 `Cache.stop ok`。此时 `Service` 仍在等待依赖，因而没有 `Service.start` 记录。
+要区分尚未执行和因依赖失败而无法执行的单元，可以检查 `scope_of(service).phase_results()`。
+此例中，`Service` 的 `enter_result` 为 `blocked`。
+
+日志中的执行时间从单元开始执行相应阶段时算起，不包括等待依赖的时间。
+由于[并发分支的执行时间可以重叠](architecture.md#timing)，各个单元耗时的总和通常不等于应用的启动时间。
+
+## 日志器与级别
 
 | 日志器 | 级别 | 记录时机和字段 |
 | --- | --- | --- |
@@ -37,7 +49,7 @@ Uvicorn 和 HTTPX 使用各自的日志器，需单独配置。
 请求 ID 在 `LogRecord.request_id` 字段中，按需用格式器显示。业务日志可显式传入
 `extra={"request_id": request_id()}`，其中 `request_id` 从 `canary_framework.web` 导入。
 
-## 给业务日志加字段
+## 应用日志的附加字段
 
 需要固定字段或业务方法时，继承 `CanaryLog`。下面把框架日志调到 WARNING，只观察一次付款。
 
@@ -73,7 +85,7 @@ asyncio.run(main())
 orders paid order 42
 ```
 
-`CanaryLog` 继承 `logging.LoggerAdapter`。这里的 `log` 是你声明的普通类属性。
+`CanaryLog` 继承 `logging.LoggerAdapter`。示例中的 `log` 是普通类属性。
 `paid()` 产生的记录同时携带 `service="checkout"` 和 `order_id=42`。同名字段以本次调用的
 `extra` 为准，共享字段不变。需要统一调整消息时覆写 `process(msg, kwargs)` 并调用 `super().process`。
 

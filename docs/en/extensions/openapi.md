@@ -1,6 +1,10 @@
 # OpenAPI 3.1
 
-A plain `App` keeps its schema private. Subclass `OpenAPI` to enable three GET routes. They run through the application's middleware and access controls like ordinary endpoints.
+`OpenAPI` extends `App` to generate an OpenAPI 3.1 document from the
+[endpoint table](app.md#endpoints) built during initialization. Paths, parameters,
+and return types come from endpoint declarations. `@operation` can supply descriptions
+and additional responses. Subclassing `OpenAPI` adds the following GET routes.
+The application's middleware and access controls apply to these routes as well.
 
 | Path | Purpose |
 | --- | --- |
@@ -12,7 +16,9 @@ With `App.path = "/billing"` the built-in routes move to `/billing/openapi.json`
 `/billing/docs` and `/billing/redoc`. `Server` still forwards the original path. Declare
 business routes in full, for example `@get("/billing/orders")`. Proxy `root_path` handling stays unchanged.
 
-To inspect the contract without a server, install `canary-framework[app]`. Run this file to see which status codes appear for `/readers`.
+## Generating the Document
+
+An initialized application can produce its document with `build_document()`. The following example uses `canary-framework[app]` to read the operation ID and response codes for `POST /readers` without starting a server.
 
 <!-- verify -->
 ```python title="main.py"
@@ -70,7 +76,7 @@ dictionary for inspection. Live requests use the version cached at initializatio
 
 Save this as `main.py` and run `uvicorn main:app` with uvicorn installed, or have a [Server](server.md) depend on `Library`. The application builds and caches the document during `@init` after assembling its endpoint table. A route that conflicts with one of the three documentation routes fails at initialization.
 
-## How the document describes HTTP
+## Mapping the Schema to HTTP Messages
 
 - The first line of the method's docstring supplies the summary. The rest supplies the description. Customize these with `@operation(summary=..., description=..., tags=[...], deprecated=True)`. This decorator adds metadata and leaves request handling unchanged.
 - Path, query, header and cookie parameters use their external names. Injected arguments expose their providers' public inputs once per location and name. Framework objects, WebSockets, documentation endpoints and endpoints marked `@operation(include_in_schema=False)` are omitted. Hidden endpoints remain callable.
@@ -79,7 +85,7 @@ Save this as `main.py` and run `uvicorn main:app` with uvicorn installed, or hav
 - Automatically generated operation IDs gain numeric suffixes when a method appears more than once. Explicit IDs must be unique. Use consistent parameter names for paths with the same shape, such as `/readers/{id}` for both reads and writes.
 - Ordinary parameter defaults appear in the document. Keep secrets out of signature defaults.
 
-### One field with several consumers
+### Multiple Constraints on a Single Field
 
 ```python
 from typing import Annotated
@@ -113,7 +119,7 @@ The description goes on this operation's `requestBody` and the examples stay on 
 Other uses of `Reader` remain independent. Customize named examples and media variants in
 `build_document()`.
 
-### Empty bodies and JSON null
+### Empty Bodies and JSON `null`
 
 | Declaration or value | Wire and document |
 | --- | --- |
@@ -121,7 +127,7 @@ Other uses of `Reader` remain independent. Customize named examples and media va
 | Same annotation with `status=202` | Both variants use 202. The description mentions an optional body |
 | `Response.json(None)` | 200 with the four bytes `null`. Declare content explicitly for `-> Response` |
 
-## Errors and security requirements
+## Errors and Security Requirements
 
 Keys in `responses` can be HTTP status codes, ranges like `"5XX"` or `"default"`. Values can be descriptions, JSON model classes or complete OpenAPI Response objects. A string such as `responses={201: "Created"}` changes only the description and preserves inferred content. A model specifies JSON content. A complete object replaces the whole response. Document business errors and middleware replacements explicitly.
 
@@ -147,7 +153,7 @@ class Admin(OpenAPI):
 
 `security` tells clients how to supply credentials. This example only documents the requirement. The application must enforce access checks separately. An unknown security scheme causes document generation to fail.
 
-## Customization and offline use
+## Customization and Offline Use
 
 Override `build_document()` to change the dictionary before publishing it.
 

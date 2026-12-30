@@ -1,10 +1,16 @@
-# HTTP requests and responses
+# HTTP Requests and Responses
 
-## Bodies and disconnects
+An endpoint can declare inputs for [parameter binding](app.md#parameters) or access
+the HTTP request through `Request`. Binding is convenient for structured data. Direct
+access is useful for large uploads, incremental processing, and detecting disconnects.
+A `Response` lets the endpoint specify a status, headers, and either bytes or an asynchronous stream.
 
-`await request.body()` reads and caches the complete body. Iterate over `request.stream()` to process chunks directly.
+## Reading and Limiting the Request Body
 
-Character counts and byte counts can differ. Set a small limit of six bytes and see which character crosses it. Run `pip install "canary-framework[app]" httpx` for this example.
+`await request.body()` reads and caches the full body. `request.stream()` provides chunks
+of bytes for one-pass processing. Both apply `max_body_size` in bytes. The following
+application sets a limit of six bytes to illustrate the distinction between characters
+and bytes. The example requires `canary-framework[app]` and `httpx`.
 
 <!-- verify -->
 ```python title="count_bytes.py"
@@ -53,7 +59,7 @@ and you can afford to cache the whole body.
 - A stream is single-use. Calling `body()` first makes the bytes replayable. Reading raw bytes after consuming the stream or parsing a form raises `RuntimeError`.
 - A client leaving before the last chunk raises `ClientDisconnect`. The application ends the exchange without treating the partial body as complete.
 
-## Reading an upload while sending a response
+## Reading an Upload While Sending a Response
 
 When the handler returns, Canary cannot predict whether a response generator will ever
 read the upload. By default, `request.stream()` grants access through the end of `call`.
@@ -112,7 +118,7 @@ if __name__ == "__main__":
 - Only the borrower can read the upload. While it waits for another event, Canary cannot simultaneously read a disconnect. Expiry cancels transmission with `TimeoutError` and waits for cleanup. Once headers go out, a second error response is impossible. Cancellation still requires cooperation from the producer.
 - Ordinary uploads, completed reads, cached replays, byte responses, `HEAD` and bodyless statuses need no extra budget. A client using `Expect: 100-continue` may wait for permission to upload. Read the first chunk before returning if needed.
 
-## Forms and uploads
+## Forms and Uploads
 
 Install `canary-framework[app]` to parse both URL-encoded and multipart forms.
 
@@ -135,7 +141,7 @@ class ImportApi(App):
 
 Files spill to temporary storage above 1 MiB. Treat `filename` and `content_type` as client metadata and choose your own local paths. `size` counts file bytes. Read chunks with `await item.read(65536)` and rewind with `await item.seek(0)`. Use `await item.close()` for early release. The application closes all uploads when the exchange ends. Copy data before then if another task will use it later.
 
-## Headers and cookies
+## Headers and Cookies
 
 HTTP and WebSocket connections expose `headers` and `cookies`. Header names are case-insensitive. Use `headers.getlist("link")` for repeated values. Assignment to `response.headers[name]` replaces previous values, and `response.headers.add(name, value)` appends one.
 
@@ -149,7 +155,7 @@ response.delete_cookie("previous", path="/")
 
 Each call appends a separate `Set-Cookie` field. Use the original path and domain when deleting a cookie. Read a value with `request.cookies.get("theme")`.
 
-## Files and events
+## Files and Events
 
 Use `FileResponse` to stream a file from an application-selected path. `EventStream` encodes an async iterable as server-sent events (SSE).
 

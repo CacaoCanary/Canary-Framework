@@ -2,18 +2,15 @@
 lab: client
 ---
 
-# HTTP client
+# HTTP Client
 
-An order service looks up two users. Both calls can share a pool. Should the second
-call also carry the first request ID?
+`canary_framework.cloud.client.Client` integrates an asynchronous HTTPX client into the
+application lifecycle. Services that depend on the same client unit share a connection pool.
+The request identifier and remaining time for each outbound call come from the current
+[execution context](../context.md). Calls can therefore reuse connections while keeping
+request metadata local to each execution.
 
-Cloud's `Client` unit owns a native `httpx.AsyncClient`. Declare it with `dep()` and
-Canary starts and stops it with the root of your application or worker. Each call
-gets its request ID and time budget from the current [`Context`](../context.md). Only the first lookup below binds an ID.
-
-<!-- canary-calls -->
-
-## Choose an extra {#install}
+## Installation {#install}
 
 A worker making outbound requests only needs `[cloud]`. Add the ASGI app to receive requests.
 Include the server if Canary should also listen on a port.
@@ -42,11 +39,55 @@ Cloud and Web are independent [provisional extensions](../versioning.md#extensio
 ??? info "Run the examples from a source checkout"
     From the repository root, run `pip install ".[cloud]"` for the worker or `pip install ".[app,cloud]"` for both examples.
 
-## Follow two lookups {#calls}
+## Client Configuration and Lifecycle
 
-Save this as `users.py`. HTTPX's `MockTransport` replaces the network. The peer prints
-the path, the received request ID and whether the remaining budget is within five seconds.
-Each lookup enters its own `Context`. Only the first one binds `REQUEST_ID`.
+An application can define a `Client` subclass for each upstream service, combining its
+base URL and network options with the operations that the service exposes. The following
+example assumes that the catalog returns a JSON object for each product.
+
+```python
+from canary_framework.cloud.client import Client
+
+
+class CatalogClient(Client):
+    base_url = "https://catalog.example"
+    timeout = 5.0
+
+    async def product(self, product_id: int) -> dict:
+        response = await self.http.get(f"/products/{product_id}")
+        response.raise_for_status()
+        return response.json()
+```
+
+A service can declare `catalog = dep(CatalogClient)` to obtain the client. The `product()`
+method determines how to handle status codes and response bodies. In this case,
+`raise_for_status()` raises an HTTPX exception for an unsuccessful response. Canary
+does not retry requests automatically.
+
+- The default `build()` creates a fresh `httpx.AsyncClient` in `@start`. Set `base_url`,
+  `timeout` and `limits` on the class or read settings from dependencies in `@init`.
+  Starting the unit does not probe the peer.
+- The read-only `http` property returns the native client. Access before startup or after
+  shutdown raises `LifecycleError`. Leave closure to the unit and avoid mutating shared
+  headers, cookies and hooks. A response's `Set-Cookie` remains available on that response.
+  Canary prevents automatic persistence in the shared cookie jar.
+- If you override `build()`, return a new, unopened `AsyncClient` with the desired address,
+  timeout, TLS settings and transport. Canary retains existing HTTPX hooks and installs
+  its request hook and cookie policy.
+- Override `async def prepare(self, request, ctx)` to edit just this request. It runs on
+  each send, including redirects. Outside an execution, `ctx` is `None`. Code that adds
+  credentials must check their destination.
+
+## Connection Sharing and Request Isolation {#calls}
+
+The following lookups use the same `Client` instance in two separate contexts. Only the
+first context binds `REQUEST_ID`.
+
+<!-- canary-calls -->
+
+The example uses the HTTPX `MockTransport` to simulate the upstream service in process.
+The `peer` function prints the path, the request identifier, and whether the budget is
+within five seconds.
 
 <!-- verify -->
 ```python title="users.py"
@@ -112,27 +153,7 @@ The second call prints `None` because the first binding has gone out of scope.
 `same client True` shows both calls borrowed the same client. `closed True` shows the
 root released it. The mock opens no TCP connections, so it cannot demonstrate socket reuse.
 
-To reach a real peer, remove the `build()` override and use the service's actual `base_url`.
-Business methods interpret status codes and payloads. HTTPX responses and exceptions retain
-their native types. Canary adds no retries.
-
-## Pool and request ownership
-
-- The default `build()` creates a fresh `httpx.AsyncClient` in `@start`. Set `base_url`,
-  `timeout` and `limits` on the class or read settings from dependencies in `@init`.
-  Starting the unit does not probe the peer.
-- The read-only `http` property returns the native client. Access before startup or after
-  shutdown raises `LifecycleError`. Leave closure to the unit and avoid mutating shared
-  headers, cookies and hooks. A response's `Set-Cookie` remains available on that response.
-  Canary prevents automatic persistence in the shared cookie jar.
-- If you override `build()`, return a new, unopened `AsyncClient` with the desired address,
-  timeout, TLS settings and transport. Canary retains existing HTTPX hooks and installs
-  its request hook and cookie policy.
-- Override `async def prepare(self, request, ctx)` to edit just this request. It runs on
-  each send, including redirects. Outside an execution, `ctx` is `None`. Code that adds
-  credentials must check their destination.
-
-## Crossing service boundaries
+## Crossing Service Boundaries
 
 Inbound headers are private by default. Opt in per service. Enabling either option requires
 an absolute HTTP(S) base URL. Startup fixes the allowed scheme, host and port. Cross-origin
@@ -149,11 +170,11 @@ empty or malformed values leave the local policy in force. Very large outbound v
 capped at the largest 15-digit millisecond count. The shorter of the two limits wins.
 Allow for network transit time by enforcing the total wait in the caller.
 
-## Which headers reach the next service? {#gateway}
+## Header Propagation in a Gateway {#gateway}
 
-Run `pip install "canary-framework[app,cloud]"` and save this as `gateway.py`.
-`ASGITransport` sends a request to the gateway. `MockTransport` lets you inspect what
-the user service receives. Neither end opens a port.
+The following gateway enables request ID propagation only. The example requires
+`canary-framework[app,cloud]`. An `ASGITransport` invokes the gateway and a `MockTransport`
+records the headers received by the user service.
 
 <!-- verify -->
 ```python title="gateway.py"
@@ -221,10 +242,10 @@ Ada
 
 [Monitor](observability.md) binds the incoming ID to `REQUEST_ID` and `Users` opts in to
 forwarding it. The gateway's five-second budget still limits local network operations.
-The peer receives neither a budget header nor user credentials. Set `forward_budget = True`
-on `Users` and run it again. Only `budget` changes to `True`.
+The peer receives neither a budget header nor user credentials. Setting `forward_budget = True`
+on `Users` also sends the budget header. Forwarding credentials remains an application decision.
 
-## Network timeouts and execution budgets
+## Network Timeouts and Execution Budgets
 
 Even with header forwarding off, the client checks the current [budget](../context.md)
 before sending. An exhausted budget raises `httpx.TimeoutException`. Otherwise the pool,
@@ -232,7 +253,7 @@ connect, read and write timeouts each use the smaller of their configured limit 
 remaining budget, for this request only. A stream may keep returning chunks across many reads.
 Use `asyncio.timeout_at(ctx.deadline)` around the work that needs a total time limit.
 
-## Streaming a response
+## Streaming a Response
 
 Use `async with client.http.stream(...)` in an ordinary task. A Web handler's `call`
 ends before the response is sent. Give the upstream response to the longer-lived

@@ -1,8 +1,9 @@
 # Logging
 
-Configure Python's `logging` at the process entry point. If your application already configures it,
-set the desired levels and keep using `logging.getLogger(__name__)` in business modules.
-Canary leaves `basicConfig`, handlers and the root logger to the host.
+Canary uses the standard Python `logging` module for lifecycle events, web requests, and
+outbound calls. The host application controls logging configuration. Canary leaves
+`basicConfig`, handlers, and the root logger untouched. The application can set the level
+for `canary_framework` as a whole or configure individual loggers.
 
 ```python
 import logging
@@ -19,7 +20,20 @@ INFO canary_framework.web.access GET /orders/{order_id} 200 ok (1.23 ms)
 INFO canary_framework.core.lifecycle OrdersApp.stop ok (0.04 ms)
 ```
 
-## Select records
+## Lifecycle Events and Timing
+
+The `canary_framework.core.lifecycle` logger records the outcome of each phase operation
+that actually ran. In the [startup failure example](lifecycle.md#rollback), it records
+`Cache.start failed` and `Cache.stop ok`. The service was still waiting for its dependencies,
+so there is no `Service.start` record. To distinguish a pending operation from one blocked
+by a failed dependency, inspect `scope_of(service).phase_results()`. In this example,
+the `enter_result` for `Service` is `blocked`.
+
+The duration of an operation excludes time spent waiting for dependencies.
+Since [concurrent branches can overlap](architecture.md#timing), adding the durations
+of individual units generally does not give the total startup time.
+
+## Loggers and Levels
 
 | Logger | Level | When it logs and what it includes |
 | --- | --- | --- |
@@ -39,7 +53,7 @@ share the same timing and request ID. Streaming responses include sending and cl
 Use a formatter to display `LogRecord.request_id`. In business code, import `request_id`
 from `canary_framework.web` and pass `extra={"request_id": request_id()}` when needed.
 
-## Attach business fields
+## Additional Fields in Application Logs
 
 Subclass `CanaryLog` for shared fields or domain methods. This example sets the framework level
 to WARNING to show a single payment.

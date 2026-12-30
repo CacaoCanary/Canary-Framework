@@ -1,239 +1,221 @@
 # Quick Start
 
-Open an in-memory database, compute `6 × 7`, and close the connection. All you need is
-Python 3.12 or newer. The program only constructs `UserService`. As you run it, look for
-what creates the database and what closes it.
+This guide introduces dependency declarations, database connection management, and configuration overrides in tests.
+The example implements a lending service that records loans in SQLite and calculates the due date of a successful loan.
 
-## Install
+## Prerequisites
+
+The example requires Python 3.12 or later and the SQLite module included in the Python standard library.
+Install Canary with the following command.
 
 ```bash
-pip install canary-framework
+python -m pip install canary-framework
 ```
 
-Upgrading an existing project? Check the [1.x → 2.0 migration guide](whats-new.md). A stopped instance cannot be restarted.
+## Defining a Data Access Unit {#library}
 
-The default install is equivalent to `[core]`. It uses only the standard library and includes
-the [testing helpers](extensions/test.md) `running()` and `unit()`.
-
-??? info "Which extra should I install?"
-    To run the examples from a source checkout, run `pip install .` in the repository root. Keep the extras when installing locally, as in `pip install ".[web,cloud]"`.
-
-    | Extra | Use it to |
-    | --- | --- |
-    | `[config]` | Load [settings](extensions/config.md) from files and environment variables. |
-    | `[app]` | Build an [ASGI application](extensions/app.md) with uploads and OpenAPI. |
-    | `[server]` | Run an existing ASGI app with [Server](extensions/server.md). |
-    | `[web]` | Serve incoming requests with `app` and `server`. |
-    | `[cloud]` | Make [outbound HTTP calls](extensions/client.md) without ASGI. |
-    | `[all]` | Install every runtime feature, including `web`, `cloud` and `config`. |
-    | `[docs]` | Build this documentation locally. |
-    | `[test]` | Run core tests. |
-    | `[dev]` | Install `all`, `test` and development tools. Add `docs` for documentation. |
-
-    Combine extras as needed. Use `[web,cloud]` to run a server and call peers, or
-    `[app,cloud]` for the ASGI app and client alone. Try the [gateway example](extensions/client.md#gateway).
-
-    ```bash
-    pip install "canary-framework[web,cloud]"
-    pip install "canary-framework[dev,docs]"
-    ```
-
-## Your first unit
-
-Save the whole block as `main.py` and run `python main.py`. Read from the `async with` at
-the bottom. Follow `UserService.database = dep(Database)` to `Database` and from there to `Config`.
+Save the following code as `library.py`. `Database` manages the SQLite connection, and `Loans` declares
+a dependency on it with `dep(Database)`. Both classes extend `Canary`. Run `python library.py` from the directory containing the file.
 
 <!-- verify -->
-```python title="main.py"
+```python title="library.py"
 import asyncio
 import sqlite3
 
-from canary_framework import Canary, dep, init, start, stop
-
-
-class Config(Canary):
-    @init
-    def load(self):
-        self.path = ":memory:"
-        print("1  config loaded")
+from canary_framework import Canary, dep, start, stop
 
 
 class Database(Canary):
-    config = dep(Config)
-    conn = None
+    conn: sqlite3.Connection | None = None
 
     @start
-    def connect(self):
-        self.conn = sqlite3.connect(self.config.path)
-        print("2  database opened")
+    def open(self):
+        self.conn = sqlite3.connect(":memory:", autocommit=True)
+        self.conn.execute("CREATE TABLE loans (copy_id INTEGER PRIMARY KEY, reader TEXT)")
+        print("opened")
 
     @stop
     def close(self):
         if self.conn is not None:
             self.conn.close()
             self.conn = None
-            print("4  database closed")
+            print("closed")
 
 
-class UserService(Canary):
-    database = dep(Database)
+class Loans(Canary):
+    db = dep(Database)
 
-    def answer(self):
-        row = self.database.conn.execute("SELECT 6 * 7").fetchone()
-        return row[0]
-
-
-async def main():
-    async with UserService() as service:
-        print("3  answer =", service.answer())
-
-
-asyncio.run(main())
-```
-
-```text title="python main.py"
-1  config loaded
-2  database opened
-3  answer = 42
-4  database closed
-```
-
-## Declare dependencies
-
-`dep(Config)` asks Canary for the `Config` instance in this scope. You choose the name
-`config`. Another unit can call it `settings` and still receive [the same object](dependency-injection.md#sharing).
-
-## Run it
-
-Follow the numbered lines in the output.
-
-1. `@init` sets the path. Every unit in this graph must finish initialization before any connection opens.
-2. `@start` opens the database using the path written in step one.
-3. The body of `async with` can now query the open connection.
-4. When the block ends, `UserService` exits first, followed by `Database`. Closing the connection discards the in-memory database.
-
-??? question "If you remove the 7 from SELECT, will the connection leak?"
-    Change the SQL to `"SELECT 6 *"`. Line 3 disappears and SQLite raises `OperationalError`.
-    You still get line 4. Now make `sqlite3.connect` raise. Canary still calls `close`,
-    but `conn` is `None`. The guard avoids trying to close a connection you never acquired.
-
-!!! note "Why synchronous SQLite?"
-    An in-memory query keeps the example within the standard library. Synchronous hooks occupy
-    the event loop thread. For longer I/O, use an asynchronous driver and await connection and
-    cleanup inside `async def` hooks.
-
-## The four actions
-
-When the host controls timing, split construction, initialization, startup and shutdown.
-Replace `main` in the program above with this function.
-
-```python
-async def main():
-    service = UserService()
-    await service.init()
-    await service.start()
-    try:
-        print("3  answer =", service.answer())
-    finally:
-        await service.stop()
-```
-
-A failed `start()` handles its own rollback. After successful startup, `finally` ensures
-cleanup if your query raises. Skipping `init()` raises `LifecycleError`.
-[Step through a rollback](lifecycle.md#rollback).
-
-## What belongs in which phase
-
-| Ask yourself | Where | Why |
-| --- | --- | --- |
-| Do I only need default values? | No-argument construction | Dependencies are still unavailable. |
-| When do I load settings? | `@init` | Every fresh graph initializes its dependencies. |
-| Do I need to acquire the resource on every run? | `@start` | A closed connection needs replacing. |
-| What happens if startup fails halfway? | `@stop` | Release only acquired resources and clear their handles. |
-
-## How to split a growing project {#layout}
-
-The three units above fit in `main.py`. Split the files when the HTTP interface, checkout rules
-and billing client need independent tests. For an order service that calls a payment provider,
-install `canary-framework[web,cloud]`. One possible layout follows.
-
-```text
-pyproject.toml
-orders/
-├── __init__.py
-├── __main__.py
-├── app.py
-├── config.py
-├── api/
-│   ├── __init__.py
-│   └── orders.py
-├── services/
-│   ├── __init__.py
-│   └── checkout.py
-└── client/
-    ├── __init__.py
-    └── billing.py
-tests/
-├── test_checkout.py
-└── test_orders.py
-```
-
-Follow one order through the files.
-
-1. `app.py` wires `Gateway(Server) → OrdersApp(App) → OrdersApi(Router)` with `dep()`.
-   Put settings in `config.py`. Each consumer declares its own dependency on them.
-2. `OrdersApi` in `api/orders.py` validates inputs and declares `checkout = dep(Checkout)`.
-   Keep paths, request headers and HTTP errors here.
-3. `services/checkout.py` decides when to charge and declares `billing = dep(Billing)`.
-   Keep `Billing(Client)`, its URL and credentials in `client/billing.py`.
-   [Replace it](patterns.md#test-doubles) to test checkout rules without opening a port.
-
-The entry point is where you configure [logging](logging.md), start the root and wait for
-the server to stop. Once `Gateway` is assembled, use this entry point and run `python -m orders`
-from the directory containing `pyproject.toml`.
-
-```python title="orders/__main__.py"
-import asyncio
-import logging
-
-from canary_framework import entry_of
-from orders.app import Gateway
+    def borrow(self, copy_id: int, reader: str) -> bool:
+        conn = self.db.conn
+        assert conn is not None
+        result = conn.execute(
+            "INSERT INTO loans VALUES (?, ?) ON CONFLICT(copy_id) DO NOTHING",
+            (copy_id, reader),
+        )
+        return result.rowcount == 1
 
 
 async def main():
-    logging.basicConfig()
-    logging.getLogger("canary_framework").setLevel(logging.INFO)
-    async with Gateway() as server:
-        await entry_of(server).wait()
+    async with Loans() as loans:
+        print("Ada", loans.borrow(7, "Ada"))
+        print("Lin", loans.borrow(7, "Lin"))
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Canary follows `dep()` declarations without scanning folders. Skip `client/` if there is no upstream.
-For an external ASGI server, expose `app = OrdersApp()` in `app.py` and let
-[lifespan](extensions/app.md) manage it. You can then omit `Gateway` and this entry point.
-
-## Hosting
-
-The framework knows nothing about shells. ASGI, a CLI or a message consumer all wire up the
-same way:
-
-```python
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    async with UserService() as service:
-        app.state.service = service
-        yield
-
-
-app = FastAPI(lifespan=lifespan)
+```text title="python library.py"
+opened
+Ada True
+Lin False
+closed
 ```
 
-More hosts, test doubles and retry: see [Patterns](patterns.md).
+The `async with` statement uses the `Loans` instance as the root unit. By the time the block begins,
+Canary has created the `Database` instance and invoked its `@start` method to open a connection and create the table.
+`borrow()` accesses that instance through `self.db`. On exit, Canary invokes the `@stop` method to close the connection.
+
+### Instance Sharing {#experiment}
+
+Both method calls use the same connection. Since `copy_id` is the primary key, the second insert affects no rows,
+and `borrow()` returns `False`. Two separate `async with Loans()` blocks would each create a root with its own connection.
+With SQLite's in-memory database, each connection also has its own data. With persistent storage, independent connections can access the same committed records.
+
+### Exceptions During Startup {#failure}
+
+`open()` assigns the connection to an instance attribute before creating the table. If table creation fails,
+`close()` can still access and close the connection. If the connection itself fails, `conn` retains its initial value of `None`.
+See [Startup Failure and Rollback](lifecycle.md#rollback) for the conditions under which Canary invokes exit methods during partial startup.
+
+!!! note "SQLite in this example"
+    The example runs short queries sequentially on the event loop thread. Applications that handle concurrent requests
+    typically use an asynchronous driver and a pool, borrowing a separate connection for each transaction.
+    See [Request Resource Lifetimes](extensions/injection.md#transactions).
+
+## Composing Services and Configuration
+
+Create `desk.py` in the same directory. `Policy` validates the loan period in an `@init` method.
+`Desk` depends on both `Policy` and `Loans`. An ordinary function performs the date calculation.
+
+<!-- uses: quickstart.md#library.py -->
+<!-- verify -->
+```python title="desk.py"
+import asyncio
+from datetime import date, timedelta
+
+from canary_framework import Canary, dep, init
+from library import Loans
+
+
+def due_on(borrowed: date, days: int) -> date:
+    return borrowed + timedelta(days=days)
+
+
+class Policy(Canary):
+    days = 14
+
+    @init
+    def validate(self):
+        if self.days < 1:
+            raise ValueError("loan period must be positive")
+
+
+class Desk(Canary):
+    policy = dep(Policy)
+    loans = dep(Loans)
+
+    def checkout(self, copy_id: int, reader: str, today: date) -> date | None:
+        if self.loans.borrow(copy_id, reader):
+            return due_on(today, self.policy.days)
+        return None
+
+
+async def main():
+    async with Desk() as desk:
+        today = date(2026, 1, 20)
+        print("Ada", desk.checkout(7, "Ada", today))
+        print("Lin", desk.checkout(7, "Lin", today))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python desk.py"
+opened
+Ada 2026-02-03
+Lin None
+closed
+```
+
+When `Desk` is the root, `Loans` becomes one of its dependencies without any changes to its definition.
+Canary completes initialization of all units before it starts acquiring resources.
+If `Policy.validate()` rejects the configured period, `Database.open()` never runs.
+
+## Testing the Application
+
+The following test supplies a `Policy` instance with a seven-day period and retains the actual data access code.
+Save the test in the same directory, install the test dependencies, and run pytest.
+
+```bash
+python -m pip install "canary-framework[test]"
+python -m pytest -q test_library.py
+```
+
+```python title="test_library.py"
+from datetime import date
+
+import pytest
+import pytest_asyncio
+
+from canary_framework.test import running
+from desk import Desk, Policy
+
+
+@pytest_asyncio.fixture
+async def desk():
+    policy = Policy()
+    policy.days = 7
+    async with running(Desk, {Policy: policy}) as service:
+        yield service
+
+
+@pytest.mark.asyncio
+async def test_loan_period(desk):
+    today = date(2026, 1, 20)
+    assert desk.checkout(7, "Ada", today) == date(2026, 1, 27)
+    assert desk.checkout(7, "Lin", today) is None
+```
+
+`running()` creates a root for each test and registers the replacement before initialization.
+The database connection closes when the fixture exits. See [Testing](extensions/test.md) for the type and scope requirements for replacements.
+
+## Application Package Layout {#layout}
+
+Canary resolves units from class declarations. Applications can organize their modules without configuring package scanning.
+The following layout separates data access, business services, and web endpoints.
+
+```text
+library/
+├── __init__.py
+├── __main__.py
+├── app.py
+├── database.py
+├── api/
+│   ├── __init__.py
+│   └── loans.py
+└── services/
+    ├── __init__.py
+    └── loans.py
+tests/
+├── test_loans.py
+└── test_api.py
+```
+
+This layout requires moving the example classes into the corresponding modules and updating their imports.
+`app.py` assembles the routers, and `__main__.py` configures logging and starts the server.
+An external ASGI server can also load the application object directly.
+
+Both [Web Service](web-service.md) and [FastAPI Integration](fastapi.md) use the original `library.py` from this page.
+For additional installation options, see [Modules and Installation](overview.md#modules). For upgrades from 1.x, see the [migration guide](whats-new.md).

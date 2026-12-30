@@ -1,15 +1,19 @@
-# Middleware and guards
+# Middleware and Guards
 
-`Middleware` and `Guard` are units. Declare them with `dep()` to put them in the application graph,
-then use `@use(...)` to choose which applications, routers or endpoints they intercept.
-They participate in the same lifecycle and test replacements as other units.
-Declaring a dependency alone does not activate it.
+A `Guard` checks a condition before the endpoint is invoked. A `Middleware` wraps the
+downstream invocation and can act on both the request and the response. A guard is
+sufficient for an access decision. Use middleware to inspect or replace a downstream response.
 
-## Keep reads available during maintenance
+Both are units and participate in dependency injection, lifecycle management, and testing.
+`dep()` declares the dependency. `@use(...)` selects the application, router, or endpoint
+to intercept. Declaring the dependency alone does not enable interception.
 
-This application allows reads and rejects new writes when the gate closes.
+## Endpoint and Application Interception
 
-Run `pip install "canary-framework[app]" httpx` for this example.
+During maintenance, an order service can continue to accept queries while suspending
+new orders. The following application applies `Writable` only to the write operation
+and uses `Stamp` at the application level to identify the service on normally returned
+responses. The example requires `canary-framework[app]` and `httpx`.
 
 <!-- verify -->
 ```python title="maintenance.py"
@@ -86,11 +90,11 @@ The read returns through `Stamp`, which adds the service name. The write raises 
 `Writable`. Statements following `await call_next(request)` are skipped on this path.
 The guard supplies a `Retry-After` value of 30 seconds.
 
-Inside `async with Api() as api`, set `api.orders.writable.gate.accepting = False`.
-Even a POST missing its body will receive 503 before validation. To cover every endpoint in
-`Orders` and its child routers, move `@use(Writable)` onto the `Orders` class.
+A missing body would normally result in a 422 response. In this example, `Writable`
+rejects the POST before validation, so the client receives 503. Applying `@use(Writable)`
+to the `Orders` class would also restrict reads during maintenance.
 
-## Declaration and order
+## Declaration and Invocation Order
 
 - Declare each type listed in `@use` as a direct `dep()` of the decorated class, or of the class
   owning a decorated method. Inherited declarations work. The app checks dependencies, endpoint
@@ -109,7 +113,7 @@ Even a POST missing its body will receive 503 before validation. To cover every 
 - Units are shared across requests. Store per-request data in local variables or
   `connection.scope`. Instance attributes on middleware and routers are shared.
 
-## Allow, short-circuit and handle errors
+## Short-Circuiting and Exception Handling
 
 `Guard.check(connection)` checks HTTP requests and WebSocket handshakes.
 Return `None` or `True` to allow the connection. Returning `False` raises `HTTPError(403)`.

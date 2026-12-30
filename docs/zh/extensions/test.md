@@ -1,46 +1,55 @@
 # 测试
 
-`canary_framework.test` 是两个测试辅助。它只依赖核心，不需要额外安装，也不绑定某个测试
-框架。安装 `canary-framework[test]` 可额外获得 pytest、pytest-asyncio、pytest-cov 和 Hypothesis。
+`canary_framework.test` 提供两个用于测试单元的函数。`running()` 在独立的作用域内启动指定的根单元，
+允许测试在初始化前提供依赖实例。`unit()` 按声明类型查找作用域中的实例。
+这两个函数随核心包提供，可以在任意异步测试环境中使用。
 
-```python
-from canary_framework.test import running, unit
-```
+## 替换依赖 {#clock}
 
-!!! note "暂行 API"
-    扩展包在稳定之前可能在次版本中调整，见[版本与兼容性](../versioning.md#extensions)。
-
-## 换掉时间来源 {#clock}
-
-如果定时任务依赖系统时钟，测试就很难重现。这里把时钟换成固定值，同时检查测试与业务拿到的是否为同一个对象。
+例如，订阅在有效期的最后一天仍然可用。为了验证日期边界，测试需要在可控的时间点调用服务。
+如果日期是函数的参数，可以直接传入两个日期。如果服务通过其他单元读取当前日期，
+测试可以为整个依赖图提供同一个可调节的时钟。
 
 <!-- verify -->
 ```python title="fake_clock.py"
 import asyncio
+from datetime import date, timedelta
 
 from canary_framework import Canary, dep
 from canary_framework.test import running, unit
 
 
 class Clock(Canary):
-    def now(self):
-        raise NotImplementedError
+    def today(self) -> date:
+        return date.today()
 
 
 class ManualClock(Clock):
-    def now(self):
-        return 30
+    def __init__(self, day: date):
+        self.day = day
+
+    def today(self) -> date:
+        return self.day
+
+    def advance(self, days: int):
+        self.day += timedelta(days=days)
 
 
-class Job(Canary):
+class SubscriptionService(Canary):
     clock = dep(Clock)
+
+    def expired(self, valid_until: date) -> bool:
+        return self.clock.today() > valid_until
 
 
 async def main():
-    clock = ManualClock()
-    async with running(Job, {Clock: clock}) as job:
-        print("time =", job.clock.now())
-        print("same instance:", unit(job, Clock) is clock)
+    valid_until = date(2026, 2, 3)
+    clock = ManualClock(valid_until)
+    async with running(SubscriptionService, {Clock: clock}) as subscriptions:
+        assert unit(subscriptions, Clock) is clock
+        print("last valid day:", subscriptions.expired(valid_until))
+        clock.advance(1)
+        print("next day:", subscriptions.expired(valid_until))
 
 
 if __name__ == "__main__":
@@ -48,44 +57,56 @@ if __name__ == "__main__":
 ```
 
 ```text title="python fake_clock.py"
-time = 30
-same instance: True
+last valid day: False
+next day: True
 ```
 
-## `running`：带替身启动一张图
+`SubscriptionService` 通过 `Clock` 类型声明依赖。`running()` 接收已经构造好的 `ManualClock`
+实例，并在启动前调用 [`scope_of(root).provide()`](../canary.md#substitutes) 注册它。
+测试推进时钟后，服务通过原有属性读取新的日期。系统时间以及其他作用域中的时钟都不受影响。
 
-```python
-async def test_alerts_fire_after_the_window() -> None:
-    clock = ManualClock()
-    async with running(TelemetryDaemon, {Clock: clock}) as daemon:
-        clock.advance(30)
-        ...
+## 在 pytest 中管理生命周期 {#running}
+
+`running()` 接收根单元的**类型**和可选的替换映射。进入异步上下文时，根单元已经就绪。
+退出时会执行正常的关闭流程，包括断言失败的情形。以下测试复用前例中的类型定义。
+
+```python title="test_expiration.py"
+from datetime import date
+
+import pytest
+
+from canary_framework.test import running
+from fake_clock import Clock, ManualClock, SubscriptionService
+
+
+@pytest.mark.asyncio
+async def test_expiration_boundary():
+    valid_until = date(2026, 2, 3)
+    clock = ManualClock(valid_until)
+    async with running(SubscriptionService, {Clock: clock}) as subscriptions:
+        assert not subscriptions.expired(valid_until)
+        clock.advance(1)
+        assert subscriptions.expired(valid_until)
 ```
 
-它构造一个新的根单元，把替身登记进作用域，启动整张图，退出时回收。每次调用都是一张新的图，
-测试之间不共享任何实例。
+将两个文件保存在同一目录，安装 `canary-framework[test]` 后运行 `python -m pytest -q test_expiration.py`。
 
-替身经 [`Scope.provide`](../patterns.md#test-doubles) 登记，所以：
+每次测试都创建新的根和时钟。传入的实例可以有必填的构造参数，框架仍然会解析其类型上的依赖和
+生命周期回调。使用子类替换真实客户端时，需要检查继承的回调是否仍会建立外部连接。
 
-- 被替换的单元**不会被构造**，它的依赖也不会因此启动；
-- 替身按自身的类型参与生命周期：运行自己的钩子，进入自己声明的依赖；
-- 替身必须是被替换类型的实例，否则在任何单元启动之前抛出 `TypeError`。
+## 按类型查找单元 {#lookup}
 
-在 `running(Worker)` 内用 `async with Context(worker) as job` 进入[单次执行](../context.md)。
-同一张测试图可以并发执行多次，各自绑定数据和归还资源。
+`unit(root, Clock)` 的第一个参数可以是当前依赖图中的任意单元。第二个参数使用声明时的类型。
+例如，`unit(root, Clock)` 返回已注册的 `ManualClock` 实例，而 `unit(root, ManualClock)`
+使用另一个键，在本例中会抛出 `LookupError`。
 
-## `unit`：按类型取回单元
+| 异常 | 常见原因 |
+| --- | --- |
+| `TypeError` | 替换实例与声明的类型不兼容 |
+| `DeclarationError` | 依赖图中没有相应的声明。替换上层单元可能移除一个间接依赖 |
+| `LifecycleError` | 实例已经属于另一次运行，或根单元已完成初始化 |
+| `LookupError` | 查找时使用了错误的键，或实例尚未创建。初始化前实例表中只有根 |
 
-```python
-async with running(TelemetryDaemon) as daemon:
-    store = unit(daemon, MetricStore)
-```
-
-日常代码应当从声明依赖的单元上读（`daemon.collector.store`）。测试常常要够到一个自己没有
-声明过依赖的单元，这时用 `unit`。第一个参数可以是图上的任意单元。
-
-它做的只是"从一张图上按类型取回单元"，所以不限于测试：在别的 Web 框架的接口里取单元时用的
-也是它，见 [Web 服务器](server.md)。
-
-初始化前，`unit(root, T)` 只能找到根。此时读取候选替身也会抛出 `LookupError`。
-如果最终计划不包含某个替换键，`running` 在执行首个钩子之前抛出 `DeclarationError`。
+在并发测试中，可在同一 `running()` 内为每项工作创建独立的 [`Context`](../context.md)。
+[FastAPI 集成指南](../fastapi.md#server)介绍如何在框架适配代码中使用 `unit()`。
+测试辅助函数遵循[扩展兼容性约定](../versioning.md#extensions)。

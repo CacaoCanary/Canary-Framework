@@ -1,8 +1,7 @@
 <h1 align="center">Canary Framework</h1>
 
 <p align="center">
-  <strong>Dependency injection</strong> and <strong>lifecycle</strong> for plain Python
-  classes &mdash; standard library only, zero dependencies.
+  <strong>Dependency injection</strong> and <strong>resource lifecycles</strong> for async Python applications. The core uses only the standard library.
 </p>
 
 <p align="center">
@@ -14,115 +13,91 @@
 
 <p align="center">
   <a href="README_ZH.md">中文</a> ·
-  <a href="https://cacaocanary.github.io/Canary-Framework/">Documentation</a> ·
+  <a href="https://cacaocanary.github.io/Canary-Framework/overview/">Documentation</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-## Install
+Canary Framework provides dependency injection and lifecycle management for asynchronous
+Python applications. An application consists of objects called **units**. Each unit declares
+its dependencies and the operations it performs during initialization, startup, and shutdown.
+Canary uses these declarations to create and share instances, order callbacks, and release
+acquired resources if startup fails.
+
+The core can be used independently in command-line programs, background services, and
+existing asynchronous applications. Optional modules provide externalized configuration,
+ASGI web applications, a server, and an HTTP client.
+
+[Framework Overview](https://cacaocanary.github.io/Canary-Framework/overview/) · [Getting Started](https://cacaocanary.github.io/Canary-Framework/quickstart/) · [API Reference](https://cacaocanary.github.io/Canary-Framework/api-reference/) · [Versioning and Compatibility](https://cacaocanary.github.io/Canary-Framework/versioning/)
+
+## Installation
+
+Canary requires Python 3.12 or later. The default installation uses only the standard library.
 
 ```bash
-pip install canary-framework
+python -m pip install canary-framework
 ```
 
-Requires Python 3.12 or newer. A plain install is equivalent to `canary-framework[core]` and has no third-party dependencies.
+## Programming Model
 
-## The model
-
-Subclass `Canary` and you have a **unit**: it declares what it depends on with `dep()`, and
-what it does in each phase with `@init` / `@start` / `@stop`. Start one unit and its
-dependencies come up in dependency order; leaving reclaims them in reverse.
+The following example defines a data source and an account repository. The data source
+manages a connection to an in-memory SQLite database. The repository uses that connection
+to look up an account by identifier. Save the example as `accounts.py` and run
+`python accounts.py`. The program prints `Ada`.
 
 ```python
 import asyncio
+import sqlite3
 
-from canary_framework import Canary, dep, init, start, stop
-
-
-class Config(Canary):
-    @init
-    def load(self) -> None:
-        self.dsn = "postgresql://localhost/dev"
+from canary_framework import Canary, dep, start, stop
 
 
-class Database(Canary):
-    config = dep(Config)
+class DataSource(Canary):
+    connection: sqlite3.Connection | None = None
 
     @start
-    async def connect(self) -> None:
-        print(f"connecting to {self.config.dsn}")
+    def open(self) -> None:
+        self.connection = sqlite3.connect(":memory:")
+        self.connection.execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT)")
+        self.connection.execute("INSERT INTO accounts VALUES (1, 'Ada')")
 
     @stop
-    async def close(self) -> None:
-        print("disconnected")
+    def close(self) -> None:
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
 
 
-class UserService(Canary):
-    database = dep(Database)
+class AccountRepository(Canary):
+    source = dep(DataSource)
+
+    def find_name(self, account_id: int) -> str | None:
+        db = self.source.connection
+        assert db is not None
+        row = db.execute("SELECT name FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        return row[0] if row else None
 
 
 async def main() -> None:
-    async with UserService() as service:
-        print(service.database.config.dsn)
+    async with AccountRepository() as accounts:
+        print(accounts.find_name(1))
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
-```
-connecting to postgresql://localhost/dev
-postgresql://localhost/dev
-disconnected
-```
+`AccountRepository` is the root of this run. On entry to the `async with` block, Canary
+resolves `dep(DataSource)`, creates the data source, and invokes `open()`. Other units
+under the same root that declare this dependency receive the same instance. On exit,
+Canary invokes `close()` after all consumers have stopped. If table creation fails,
+Canary also invokes `close()` to release the connection that was already opened.
 
-## Two rules
+## Reference Documentation
 
-**Entering** runs dependencies first: a unit enters a phase only after its dependencies have
-completed it. One unit runs one phase exactly once no matter how many units depend on it, and
-independent units enter concurrently.
-
-**Releasing** runs consumers before dependencies. One root drives the whole graph once.
-A failed startup releases partially acquired resources before raising. To run again, create a fresh root.
-
-The root checks the plan before any hook runs. Declare `class Service(Canary, target=serving)`
-to require an additional [stage](docs/en/lifecycle.md#custom-phases), even inside another graph.
-
-## Highlights
-
-- **Typed end to end.** `self.config` is a `Config`, `async with service` yields your type, and
-  `dep(SomethingElse)` is a type error. No plugin required.
-- **Plain classes.** Decorators only mark methods; units stay subclassable, mixable, nestable,
-  and lifecycle methods can be overridden with `super()`.
-- **Failure paths are part of the design.** A failing `start()` releases what it started; `stop()`
-  is the single reclamation path, shared by success and failure, and is idempotent. Each new run
-  creates a fresh graph.
-- **Test doubles without mocks.** `scope_of(service).provide(Database, FakeDatabase())` swaps a
-  dependency across the whole graph, and the double runs its own lifecycle.
-- **[Readiness and completion](docs/en/lifecycle.md#entry).** A start hook can return
-  `Running(work)` to let dependents start. Observe completion with `await entry_of(unit).wait()`.
-- **Concurrent by default.** Independent units start together and stop together, scheduled by
-  the dependency graph.
-- **Zero dependencies.** A test asserts that `import canary_framework` loads no third-party
-  package, and none of the extensions.
-
-## Hosting
-
-The core knows nothing about shells — HTTP, CLI, schedulers and consumers are all yours:
-
-```python
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    async with UserService() as service:
-        app.state.service = service
-        yield
-
-
-app = FastAPI(lifespan=lifespan)
-```
+- [Unit Definitions](https://cacaocanary.github.io/Canary-Framework/canary/), [Dependency Injection](https://cacaocanary.github.io/Canary-Framework/dependency-injection/), and [Lifecycle](https://cacaocanary.github.io/Canary-Framework/lifecycle/) describe how objects are created, shared, and released.
+- [Execution Contexts](https://cacaocanary.github.io/Canary-Framework/context/) and [Application Lifecycle Management](https://cacaocanary.github.io/Canary-Framework/patterns/) cover per-execution resources, host integration, and shutdown.
+- [Developing a Web Service](https://cacaocanary.github.io/Canary-Framework/web-service/) and [Integrating FastAPI](https://cacaocanary.github.io/Canary-Framework/fastapi/) illustrate building an ASGI application and integrating with an existing one.
+- [Framework Architecture](https://cacaocanary.github.io/Canary-Framework/architecture/) and [Framework Selection and Comparison](https://cacaocanary.github.io/Canary-Framework/why-canary/) discuss design choices and applicability.
 
 ## Extensions
 
@@ -130,51 +105,16 @@ Choose an extra with `pip install "canary-framework[web]"` or combine extras as 
 
 | Extra | What it provides |
 |---|---|
-| `core` (default) | Dependency injection, lifecycle, [execution contexts](docs/en/context.md) and [test helpers](https://cacaocanary.github.io/Canary-Framework/extensions/test/) |
+| `core` (default) | Dependency injection, lifecycle, [execution contexts](https://cacaocanary.github.io/Canary-Framework/context/) and [test helpers](https://cacaocanary.github.io/Canary-Framework/extensions/test/) |
 | `config` | [Configuration](https://cacaocanary.github.io/Canary-Framework/extensions/config/) |
 | `app` | [ASGI application](https://cacaocanary.github.io/Canary-Framework/extensions/app/), including forms, uploads and OpenAPI |
 | `server` | [ASGI server](https://cacaocanary.github.io/Canary-Framework/extensions/server/) with WebSocket support |
 | `web` | `app` + `server` |
-| `cloud` | Outbound HTTPX [Client](docs/en/extensions/client.md), usable independently of Web |
+| `cloud` | Outbound HTTPX [Client](https://cacaocanary.github.io/Canary-Framework/extensions/client/), usable independently of Web |
 | `all` | All runtime features, combining `config`, `web` and `cloud` |
 | `docs` | MkDocs documentation tools |
 | `test` | pytest, async testing, coverage and Hypothesis |
 | `dev` | `all` + `test`, plus integration test clients, linting, type checking and commit hooks |
-
-Use `dep()` for a shared connection pool and [`Inject`](docs/en/extensions/injection.md) for
-a transaction that closes before the response is sent. The same endpoints support
-[HTTP streams and files](docs/en/extensions/http.md), [middleware and guards](docs/en/extensions/middleware.md),
-[OpenAPI](docs/en/extensions/openapi.md) and [request metrics](docs/en/extensions/observability.md).
-
-```python
-from canary_framework import dep
-from canary_framework.web.asgi.app import App, Router, get
-from canary_framework.web.asgi.server import Server
-
-
-class ReaderApi(Router, prefix="/readers"):
-    readers = dep(ReaderService)
-
-    @get("/{reader_id}")
-    async def show(self, reader_id: int) -> Reader:
-        return await self.readers.get(reader_id)
-
-
-class LibraryApi(App):
-    readers = dep(ReaderApi)
-
-
-class Gateway(Server):
-    api = dep(LibraryApi)  # another application unit here would share the port
-    port = 8010
-
-
-async with Gateway():  # dependencies start, then it listens
-    ...
-```
-
-The application and the server know only the ASGI protocol, so they also work apart:
-`app = LibraryApi()` then `uvicorn main:app`, or a `Server` serving a FastAPI application.
 
 ## Stability
 
@@ -184,19 +124,9 @@ releases, after at least one minor release with a deprecation warning. Extension
 provisional and may change in a minor release.
 
 **2.0 exception.** This transition skips the advance warning release. See the
-[1.x → 2.0 migration guide](docs/en/whats-new.md) before upgrading.
+[1.x → 2.0 migration guide](https://cacaocanary.github.io/Canary-Framework/whats-new/) before upgrading.
 
-## Documentation
-
-- [Why Canary](https://cacaocanary.github.io/Canary-Framework/why-canary/) — where it fits,
-  where it does not, and a measured comparison with dishka, dependency-injector, injector and
-  FastAPI `Depends`
-- [Documentation](https://cacaocanary.github.io/Canary-Framework/) —
-  [quickstart](https://cacaocanary.github.io/Canary-Framework/quickstart/),
-  [What's new in 2.1](https://cacaocanary.github.io/Canary-Framework/whats-new-2.1/),
-  [What's new in 2.0](https://cacaocanary.github.io/Canary-Framework/whats-new/),
-  [patterns](https://cacaocanary.github.io/Canary-Framework/patterns/),
-  [upgrading from 0.9.x](https://cacaocanary.github.io/Canary-Framework/upgrading-from-0.9/)
+[What's New in 2.1](https://cacaocanary.github.io/Canary-Framework/whats-new-2.1/) · [Upgrading from 0.9.x](https://cacaocanary.github.io/Canary-Framework/upgrading-from-0.9/)
 
 ## Community
 

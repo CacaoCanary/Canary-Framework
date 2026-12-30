@@ -1,6 +1,8 @@
 # OpenAPI 3.1
 
-普通 `App` 不会公开文档。让应用继承 `OpenAPI` 即可启用三条普通 GET 路由。它们和业务接口共用应用的中间件和访问控制。
+`OpenAPI` 是 `App` 的子类。它根据应用初始化时构建的[接口表](app.md#endpoints)生成 OpenAPI 3.1 文档。
+路径、参数和返回类型来自接口声明，操作说明和额外的响应可以通过 `@operation` 补充。
+应用继承 `OpenAPI` 后会增加以下 GET 路由。这些路由与业务接口共用应用的中间件和访问控制。
 
 | 路径 | 用途 |
 | --- | --- |
@@ -12,7 +14,9 @@
 和 `/billing/redoc`。`Server` 仍按前缀分发原始路径，业务路由继续声明完整路径，例如 `@get("/billing/orders")`。
 反向代理的 `root_path` 语义保持原样。
 
-只想检查契约时无需开端口。安装 `canary-framework[app]`，运行下面的程序，看看 `/readers` 会公开哪些状态码。
+## 生成接口文档
+
+应用完成初始化后即可通过 `build_document()` 取得文档。以下示例使用 `canary-framework[app]`，无需启动服务器。它从文档中读取 `POST /readers` 的操作标识和响应状态码。
 
 <!-- verify -->
 ```python title="main.py"

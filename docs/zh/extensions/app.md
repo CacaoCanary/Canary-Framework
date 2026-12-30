@@ -4,33 +4,109 @@ lab: request
 
 # Web 应用
 
-`canary_framework.web.asgi.app` 是一个小的 Web 框架：路由是单元，应用也是单元，而且应用单元
-**自己就是一个 ASGI 应用**。它站在 ASGI 协议的应用一侧，依赖 Pydantic 和 python-multipart。
+`canary_framework.web.asgi.app` 模块提供对 HTTP 和 WebSocket 的支持。`App` 是实现了 ASGI
+接口的单元。它既可以直接声明接口，也可以通过依赖注入将一组 `Router` 单元组合成一个应用。
+这两种方式使用相同的参数绑定、返回值处理和异常处理机制。
 
-```bash
-pip install "canary-framework[app]"        # 只要应用
-pip install "canary-framework[web]"        # 应用和服务器单元
+## 应用与路由单元 {#a-complete-example}
+
+将相关操作组织在同一个 `Router` 中，可以为这些操作指定共同的路径前缀和依赖。
+以下应用定义了一个通过账户编号访问的资源。示例需要 `canary-framework[app]` 和 `httpx`。
+
+<!-- verify -->
+```python title="application.py"
+import asyncio
+
+import httpx
+
+from canary_framework import dep
+from canary_framework.web.asgi.app import App, Router, get
+
+
+class AccountApi(Router, prefix="/accounts"):
+    @get("/{account_id}")
+    async def get_account(self, account_id: int) -> dict[str, int]:
+        return {"id": account_id}
+
+
+class AccountApplication(App):
+    accounts = dep(AccountApi)
+
+
+app = AccountApplication()
+
+
+async def main() -> None:
+    async with app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/accounts/7")
+            print(response.status_code, response.json())
+            response = await client.get("/accounts/invalid")
+            print(response.status_code, response.json()["detail"][0]["loc"])
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
-连接池、客户端等长寿命单元用 `dep()` 声明。每个请求及 WebSocket 连接独有的资源用
-[`Inject`](injection.md) 获取。`[app]` 包含[文件上传](http.md)、[中间件与拦截器](middleware.md)、
-[OpenAPI](openapi.md) 和[可观测性](observability.md)。
+```text title="python application.py"
+200 {'id': 7}
+422 ['path', 'account_id']
+```
 
-如果处理请求时还要访问其他服务，用 `dep()` 声明 [Cloud 客户端](client.md#gateway)。
-应用负责接收请求，客户端负责发起调用。两者共用本次执行的 `Context`，各自管理自己的资源。
+应用初始化时，Canary 将 `AccountApi` 的前缀与方法上的路径合并，得到 `/accounts/{account_id}`。
+两次请求都匹配同一个方法。只有第一个请求的路径参数可以转换为 `int`，因此 `get_account()` 只执行一次。
+第二个响应中的 `path` 和 `account_id` 分别表示输入来源和参数名称。
 
-## 一个请求会经过哪些检查？ {#trace}
+### 应用的启动和关闭 {#serve}
 
-想象读者访问 `/books/x`。图书编号应该是整数，但来访者还没有会员资格。
-应该先告诉他编号有误，还是先拒绝访问？选择下面任意一条请求，看框架在哪一步做出决定。
+示例使用异步上下文管理器控制应用的生命周期。`ASGITransport` 直接调用应用，无需建立网络连接。
+部署到支持 ASGI lifespan 的服务器时，服务器可以通过启动和关闭消息管理同一个 `app` 对象。
+
+```bash
+uvicorn application:app --lifespan on
+```
+
+该命令需要单独安装 Uvicorn。如果监听端口也由应用管理，可以将 `AccountApplication` 声明为
+[`Server`](server.md#port) 的依赖。有关完整的应用配置，请参阅[开发 Web 服务](../web-service.md)。
+Web 模块的兼容性约定见[版本与兼容性](../versioning.md#extensions)。
+
+## 路由
+
+`Router` 是带前缀的单元，`get` / `post` / `put` / `patch` / `delete` / `head` / `options` 把它的方法标记为接口。
+当应用或父路由通过 `dep()` 引入一个路由时，Canary 会把它的前缀接在父路径后面。
+
+- 省略路径时，接口使用所在单元的前缀。例如，`AccountApi` 上使用 `@get` 的方法处理 `GET /accounts`。
+- `{name}` 声明路径参数。每个路径参数必须占据完整的路径段。
+- 装饰器的 `status` 参数指定成功响应的状态码，例如 `@post(status=201)`。
+- 应用只挂载 `App` 或其他路由单元直接依赖的路由。如果两个父路由都声明了同一依赖，
+  该路由会出现在两个前缀下，且使用同一个实例。
+- 接口方法也可以直接调用。例如，`await app.accounts.get_account(7)` 会跳过 HTTP 参数绑定和访问检查。
+
+!!! note "类中的名称解析"
+    Python 按定义顺序解析类体内的名称。名为 `get` 的方法会遮蔽后续装饰器使用的 `get` 函数。
+    可以使用 `get_account` 等具体的方法名，或为导入的装饰器指定别名。
+
+### 匹配规则
+
+应用在 `@init` 阶段构建接口表，并按以下规则匹配请求。
+
+- 不含参数的路径优先于含参数的：`/books/new` 先于 `/books/{book_id}`。
+- 都含参数时，静态段靠左的优先：`/a/b/{y}` 先于 `/a/{x}/c`。
+- 尾斜杠严格区分，不做重定向。
+- `HEAD` 没有自己的接口时由 `GET` 应答。
+
+## 请求处理顺序 {#trace}
+
+对于匹配到接口的 HTTP 请求，Canary 先执行该接口的[拦截器](middleware.md)，再绑定和校验接口及其
+[依赖提供者](injection.md)的输入。校验成功后，框架按依赖顺序调用提供者，最后调用接口方法。
+其中任何一步抛出异常，都会中止后续调用，转入[异常处理](#errors)。
 
 <!-- canary-trace -->
 
-### 不开端口，运行三次请求
-
-安装 `pip install "canary-framework[app]" httpx`，保存为 `requests_demo.py`。
-`httpx` 是这里的测试客户端。它把请求直接交给 ASGI 应用，`async with LibraryApi()`
-负责初始化和回收。示例用一个请求头演示顺序，正式应用需要校验真实凭据。
+例如，下面的接口要求调用者具有会员资格，且图书编号必须是整数。`Member` 根据一个请求头模拟
+访问检查，`language` 为接口提供语言参数。示例中的请求头仅用于说明调用顺序。
 
 <!-- verify -->
 ```python title="requests_demo.py"
@@ -86,128 +162,28 @@ provider
 403 {'detail': 'Forbidden'}
 ```
 
-`provider` 只出现一次。第一条请求通过会员检查和参数校验，`book_id` 从字符串转成整数。
-第二条请求在校验时结束，输出只摘取错误位置。第三条的路径同样无效，`Member` 更早拒绝访问，
-连参数校验都跳过了。把 `"x"` 换成 `"7"` 再试，第三条仍会得到 `403`。
+后两个请求的路径相同。第二个请求通过了访问检查，参数绑定失败，应用返回 422。
+第三个请求在访问检查时就被拒绝，因此返回 403。只有第一个请求调用了 `language`。
 
-**顺序影响成本。** [拦截器](middleware.md)可以在读取请求体前拒绝访问，但拿到的是原始路径参数。
-依赖已校验业务字段的查询适合放到[提供者](injection.md)里，避免无效输入也借出数据库连接。
-如果要观察整次请求，包括被拒绝的请求，可以在路由外包一层 [Monitor](observability.md)。
+拦截器适合只需请求头或原始路径参数就能作出的判断。依赖输入校验的操作（例如借用数据库连接）
+可以放在提供者中。要同时记录未通过检查的请求，可以在路由外层配置 [`Monitor`](observability.md)。
 
-## 谁来服务它
-
-ASGI 的两侧只认协议，所以可以任意组合：
-
-| 应用 | 服务器 | 怎么写 |
-|---|---|---|
-| 本包的 `App` | 本框架的 [`Server`](server.md) | `class Gateway(Server): api = dep(LibraryApi)` |
-| 本包的 `App` | uvicorn、hypercorn …… | `app = LibraryApi()`，然后 `uvicorn main:app` |
-| FastAPI 等别的框架 | 本框架的 [`Server`](server.md) | 在 `Server` 的 `@init` 里 `self.app = fastapi_app` |
-
-第一种，图由 Canary 驱动，监听是生命周期的一部分。第二种，图由服务器的 lifespan 消息驱动：
-启动时应用单元连同它的依赖按序 `init`、`start`，停止时逆序回收——于是 `--reload` 与
-`--workers` 照常可用：
-
-```python
-# main.py
-app = LibraryApi()
-```
-
-```bash
-uvicorn main:app --reload
-```
-
-!!! note "暂行 API"
-    扩展包在稳定之前可能在次版本中调整，见[版本与兼容性](../versioning.md#extensions)。
-
-## 图书馆的路由如何组合 {#a-complete-example}
-
-下面是较大服务的**结构片段**。`ReaderService`、`LoanApi`、领域模型和异常由业务项目提供。
-从 `Gateway.library` 沿 `dep()` 读到 `ReaderApi.show`，沿途的前缀组成 `/api/readers/{reader_id}`。
-
-```python
-import asyncio
-
-from canary_framework import dep
-from canary_framework.web.asgi.app import App, Request, Response, Router, error, get, post
-from canary_framework.web.asgi.server import Server
-
-
-class ReaderApi(Router, prefix="/readers"):
-    readers = dep(ReaderService)
-
-    @get
-    async def search(self, keyword: str | None = None, limit: int = 20) -> list[Reader]:
-        return await self.readers.search(keyword, limit)
-
-    @get("/{reader_id}")
-    async def show(self, reader_id: int) -> Reader:
-        return await self.readers.get(reader_id)
-
-    @post(status=201)
-    async def create(self, body: NewReader) -> Reader:
-        return await self.readers.create(body)
-
-
-class Api(Router, prefix="/api"):
-    readers = dep(ReaderApi)
-    loans = dep(LoanApi)
-
-
-class LibraryApi(App):
-    api = dep(Api)
-
-    @error(DomainError)
-    async def on_domain_error(self, request: Request, exc: DomainError) -> Response:
-        return Response.json({"msg": exc.message}, status=exc.code)
-
-
-class Gateway(Server):
-    library = dep(LibraryApi)
-    port = 8010
-
-
-async def main() -> None:
-    async with Gateway():
-        await asyncio.Event().wait()
-
-
-asyncio.run(main())
-```
-
-## 路由
-
-`Router` 是带前缀的单元，`get` / `post` / `put` / `patch` / `delete` / `head` / `options` 把它的方法标记为接口。
-**聚合就是依赖**：`dep()` 一个路由单元，它就挂在自己之下，前缀逐层叠加。
-
-- 路径省略时即所在单元的前缀本身：上例的 `@get` 对应 `GET /api/readers`。
-- `{name}` 是路径参数，必须占一整段。
-- 成功时的状态码写在标记上：`@post(status=201)`。
-- 路由单元只有被 `App` 或另一个路由单元**直接**依赖时才会被挂载；被两处依赖则出现在两处
-  前缀之下，背后是同一个实例。
-- 接口方法是普通方法，测试里可以不经 HTTP 直接 `await api.show(3)`。
-
-!!! warning "方法别叫 `get`"
-    在类体里定义一个叫 `get` 的方法，会遮住它后面的 `@get`。给方法起别的名字。
-
-### 匹配规则
-
-应用在 `@init` 时把所有接口拍平成一张表：
-
-- 不含参数的路径优先于含参数的：`/books/new` 先于 `/books/{book_id}`。
-- 都含参数时，静态段靠左的优先：`/a/b/{y}` 先于 `/a/{x}/c`。
-- 尾斜杠严格区分，不做重定向。
-- `HEAD` 没有自己的接口时由 `GET` 应答。
-
-## 形参怎么绑定
+## 参数绑定 {#parameters}
 
 默认按 `Request` / `WebSocket`、路径同名参数、名为 `body` 的请求体、其余为查询参数的次序推断。
 接口和注入提供者可以用 `Annotated` 显式选择来源，保留 Pydantic 的校验约束。
 
 ```python
 from typing import Annotated
-from pydantic import Field
-from canary_framework.web.asgi.app import Body, Cookie, Header, Path, Query
+
+from pydantic import BaseModel, Field
+
+from canary_framework.web.asgi.app import Body, Cookie, Header, Path, Query, Router, post
+
+
+class NewReader(BaseModel):
+    name: str
+
 
 class Readers(Router):
     @post("/{reader_id}", validate_response=True)
@@ -231,7 +207,7 @@ class Readers(Router):
 省略 `Content-Type` 时仍按 JSON 解析。显式指定其他类型或重复该头时返回 415。
 原始 `bytes` 不受此限制。空请求体按缺少输入处理。
 
-### 省略参数时，谁创建默认值
+### 参数默认值
 
 输入缺省时，Canary 省略对应关键字，由 Python 使用函数默认值。Python 在定义函数时创建默认值，
 两个请求可能修改同一个列表。HTTP、WebSocket 和提供者的外部参数直接引用 `list`、`dict`、
@@ -252,14 +228,13 @@ class Readers(Router):
 {"detail": [{"loc": ["query", "limit"], "msg": "Input should be a valid integer, ...", "type": "int_parsing"}]}
 ```
 
-## 同步与异步
+## 同步方法与异步方法
 
-- `async def` 的接口在事件循环里运行。
-- 普通 `def` 的接口放进线程池（`asyncio.to_thread`），里面的阻塞调用——同步的数据库驱动、
-  `requests`、文件读写——不会卡住别的请求。
+`async def` 接口在事件循环线程中执行。普通 `def` 接口通过 `asyncio.to_thread` 在线程池中执行，
+因此同步数据库驱动和文件读写等阻塞操作可以放在同步接口中。
 
-`@error` 标记的处理器同样如此。两点要留意：`async def` 里的阻塞调用仍然会卡住整个进程；
-线程池里的方法与事件循环并发运行，读写单元上的状态时要自己保证线程安全。
+`@error` 标记的处理器也遵循上述规则。异步方法中的阻塞调用会阻塞事件循环。
+同步方法可能与其他调用并发执行，访问共享状态时需要考虑线程安全。
 
 ## 返回值与响应
 
@@ -271,7 +246,7 @@ class Readers(Router):
 
 默认按返回注解序列化。指定 `validate_response=True` 时会先校验，返回值不符合声明时默认应答 500。显式返回的 `Response` 仍原样发送。
 
-`Response` 用来自己决定状态码、响应头与内容类型：
+以下三种返回值分别指定纯文本响应、带有 `Location` 头的 JSON 响应和事件流。
 
 ```python
 return Response("pong")                                     # 纯文本
@@ -279,19 +254,22 @@ return Response.json({"id": 7}, status=201, headers={"location": "/readers/7"})
 return Response(self.events(), media_type="text/event-stream")   # 异步迭代器：流式
 ```
 
-## 异常
+## 异常处理 {#errors}
 
 ```python
 raise HTTPError(404, "no such reader")
 ```
 
-`HTTPError` 在接口、服务或任何被调用到的地方抛出都可以，应答 `{"detail": ...}`。路由不匹配
-（404）、方法不允许（405，带 `Allow` 头）、校验失败（422）也是它。
+接口或其调用的服务可以抛出 `HTTPError`，默认响应体的格式为 `{"detail": ...}`。
+框架也使用 `HTTPError` 处理路由未匹配（404）、方法不允许（405）和参数校验失败（422）。
 
-`@error(异常类型)` 把应用单元的方法标记为处理器。异常交给类型最贴近的那个，返回值与接口的
-返回值同样处理：
+应用可以通过 `@error(异常类型)` 注册自定义异常处理器。存在多个匹配项时，Canary 选择最接近实际异常类型的处理器。
+处理器的返回值与接口方法的返回值遵循相同的转换规则。
 
 ```python
+from canary_framework.web.asgi.app import App, HTTPError, Request, Response, error
+
+
 class LibraryApi(App):
     @error(HTTPError)
     def envelope(self, request: Request, exc: HTTPError) -> Response:
@@ -299,23 +277,26 @@ class LibraryApi(App):
         return Response.json(body, status=exc.status, headers=exc.headers)
 ```
 
-`HTTPError` 可能带着头——405 的 `Allow` 就在 `exc.headers` 里——自己处理它时要一并带上。
+示例保留了 `exc.headers`。这对 405 等响应尤为重要，因为客户端通过 `Allow` 头获知支持的方法。
+异常处理器属于应用。同一个路由单元挂载到多个应用时，每个应用可以使用自己的处理器。
 
-处理器属于应用单元。同一个路由单元挂在两个应用之下时，它抛出的异常由各个应用自己的处理器
-处理，没有处理器的那个应用按默认方式应答。
-
-没有处理器的异常应答 500 并记到 `canary_framework.web.asgi.app` 这个日志器，响应里不带内部细节。
+对于没有匹配处理器的其他异常，应用返回 500，并通过 `canary_framework.web.asgi.app` 记录异常。
+响应中不包含异常的内部细节。
 
 ## 中间件
 
-`App` 的 `self.app` 就是一个 ASGI 应用。子类的 `@init` 在它建好之后运行，包一层即可，任何
-ASGI 中间件都能用。使用单元拦截请求见[中间件与拦截器](middleware.md)。跨域（CORS）等需求可以使用
-Starlette 的 `CORSMiddleware`：
+`App` 完成初始化后，`self.app` 指向处理请求的 ASGI 应用。子类可以在自己的 `@init` 回调中使用
+ASGI 中间件包装它。例如，以下配置使用 Starlette 的 `CORSMiddleware` 处理跨域请求。
+有关如何在中间件中引用单元，请参阅[中间件与拦截器](middleware.md)。
 
 ```python
-class LibraryApi(App):
-    api = dep(Api)
+from starlette.middleware.cors import CORSMiddleware
 
+from application import AccountApplication
+from canary_framework import init
+
+
+class CorsApplication(AccountApplication):
     @init
     def wrap(self) -> None:
         self.app = CORSMiddleware(self.app, allow_origins=["*"])
@@ -323,15 +304,13 @@ class LibraryApi(App):
 
 ## WebSocket
 
-`@websocket` 把方法标记为 WebSocket 接口，和 HTTP 接口写在同一个路由单元里：
+路由单元可以同时声明 HTTP 接口和 WebSocket 接口。以下接口通过 `@websocket` 注册一个处理聊天消息的异步方法。
 
 ```python
 from canary_framework.web.asgi.app import Router, WebSocket, websocket
 
 
 class RoomApi(Router, prefix="/rooms"):
-    rooms = dep(RoomService)
-
     @websocket("/{room}")
     async def chat(self, socket: WebSocket, room: str, name: str = "guest") -> None:
         async for message in socket:
@@ -341,31 +320,31 @@ class RoomApi(Router, prefix="/rooms"):
 - 路径和形参的写法与 HTTP 接口相同：路径参数、查询参数照常绑定和校验；注解为 `WebSocket`
   的形参是连接本身。没有请求体，也不能有 `Request` 形参——请求头可用 `Header` 或 `socket.headers` 读取。
 - 必须是 `async def`，返回值被忽略。
-- 同一路径可以同时有 HTTP 接口和 WebSocket 接口，各走各的。
+- 同一路径上的 HTTP 接口和 WebSocket 接口根据连接类型分别匹配。
 
-连接上能做的事：
+`WebSocket` 提供以下操作。
 
-| | |
+| 方法或属性 | 说明 |
 | --- | --- |
 | `await socket.receive()` | 下一条消息：文本帧是 `str`，二进制帧是 `bytes` |
 | `async for message in socket` | 逐条收消息，对端离开时正常结束 |
 | `await socket.send(data)` | `str` 发文本帧，`bytes` 发二进制帧 |
-| `await socket.send_json(data)` | 序列化成 JSON 发文本帧，pydantic 模型、dataclass 都行 |
+| `await socket.send_json(data)` | 将数据序列化为 JSON 文本帧，支持 Pydantic 模型和数据类 |
 | `await socket.accept(subprotocol, headers=...)` | 接受握手 |
-| `await socket.close(code, reason)` | 关闭；还没接受时就是拒绝握手 |
+| `await socket.close(code, reason)` | 关闭连接。握手完成前调用会拒绝握手 |
 | `headers`、`query`、`path_params`、`closed` | 前三个与 `Request` 相同；`closed` 表示已经关闭 |
 
-第一次收发时自动接受握手，只有要选子协议或附加响应头时才需要自己调用 `accept`。JSON 消息
-自己解析，比如 `Note.model_validate_json(await socket.receive())`。
+首次收发消息时，框架自动接受握手。如需选择子协议或附加响应头，可以显式调用 `accept()`。
+JSON 消息由应用解析，例如 `Note.model_validate_json(await socket.receive())`。
 
-对端离开后，收发会抛出 `WebSocketClosedError`。接口里不必捕获它，框架把它当作正常结束；
-离开时要清理什么，用 `try` / `finally`。
+对端断开后，直接调用收发方法会抛出 `WebSocketClosedError`。Canary 将其视为连接正常结束。
+应用可以在 `finally` 代码块中释放与连接关联的资源。
 
-### 握手与出错
+### 握手与异常处理
 
-接受握手之前抛出的异常——路径不匹配（404）、形参校验失败（422）、你自己抛的 `HTTPError`——
-在服务器支持时（uvicorn 支持）应答和 HTTP 接口一样的错误响应，否则拒绝握手（客户端看到
-403）。所以鉴权就是在第一次收发之前检查、不通过就抛：
+接受握手前，应用可以通过抛出 `HTTPError` 拒绝连接。服务器支持 WebSocket 握手拒绝响应时，
+客户端可以收到具体的 HTTP 错误（例如 404 或 422），否则客户端收到 403。
+由于首次收发消息会接受握手，访问检查应在此之前完成。
 
 ```python
 @websocket("/admin")
@@ -375,26 +354,24 @@ async def admin(self, socket: WebSocket, token: str) -> None:
     ...
 ```
 
-接受之后，`HTTPError` 以 1008 关闭连接，其余异常以 1011 关闭并记日志。接口返回时连接若还
-开着，以 1000 关闭。`@error` 处理器只处理 HTTP 接口。
+接受握手后，`HTTPError` 会以状态码 1008 关闭连接。其他异常会被记录，并以 1011 关闭连接。
+接口正常返回时，框架以 1000 关闭仍然打开的连接。`@error` 处理器仅适用于 HTTP。
 
-服务器单元停止时，uvicorn 以 1012 关闭还连着的客户端，正在收发的接口因此结束。接口若长时间
-在等别的东西，`@stop` 会一直等它，所以给服务器设上 `timeout_graceful_shutdown`，见
-[Web 服务器](server.md)。
+服务器停止时，Uvicorn 以 1012 关闭现有连接。正在等待其他操作的接口仍有可能延迟 `@stop` 返回。
+可以在 [Web 服务器](server.md)上设置 `timeout_graceful_shutdown` 限制等待时间。
 
-服务器要有 WebSocket 实现：`canary-framework[server]` 已经带上 `wsproto`。把应用交给你自己装的
-uvicorn 时，装上 `wsproto` 并用 `--ws wsproto`——uvicorn 默认的 websockets-sansio 在拒绝握手时
-会误报一条错误日志，见 [Web 服务器](server.md)。
+`canary-framework[server]` 包含 `wsproto`。使用独立安装的 Uvicorn 时，可以安装 `wsproto` 并指定
+`--ws wsproto`。有关协议实现的选择，请参阅 [Web 服务器](server.md)。
 
 ## 接口表 { #endpoints }
 
-`@init` 之后，`App.endpoints` 是拍平之后的全部接口，只读。每个 `Endpoint` 说明一个接口：
+`@init` 之后，`App.endpoints` 包含应用的全部接口，且为只读属性。每个 `Endpoint` 包含以下信息。
 
 | 属性 | 含义 |
 | --- | --- |
 | `method`、`path` | HTTP 方法（WebSocket 接口是 `"WEBSOCKET"`）与完整的路径模板（已带上逐层叠加的前缀） |
 | `status` | 成功时的状态码；方法返回 `None` 而这里是 200 时，实际应答 204 |
-| `call`、`name` | 绑定方法本身（可以取它的文档字符串），与它的限定名，如 `ReaderApi.show` |
+| `call`、`name` | 绑定方法本身（可以取它的文档字符串），与它的限定名，如 `AccountApi.get_account` |
 | `params` | 形参的 `name`、外部名称 `alias`、来源 `source`、`annotation`、`default` 和 `required`。注入参数通过 `inputs` 提供嵌套参数。 |
 | `returns` | 返回注解；没有写时是 `Any`，`-> None` 是 `type(None)` |
 
@@ -404,7 +381,7 @@ uvicorn 时，装上 `wsproto` 并用 `--ws wsproto`——uvicorn 默认的 webs
 [`OpenAPI`](openapi.md) 使用这张表生成文档。若只需导出文档，可调用
 `canary_framework.web.asgi.app.openapi.openapi(app.endpoints, "Library")`。
 
-## 启动时就报错的事
+## 声明校验
 
 以下问题在 `@init` 或定义类时抛出 `DeclarationError`，不会留到请求到来时：
 
@@ -419,18 +396,19 @@ uvicorn 时，装上 `wsproto` 并用 `--ws wsproto`——uvicorn 默认的 webs
 
 ## 测试
 
-与其他单元一样用 [`running`](test.md)。不经网络：
+测试可以使用 [`running`](test.md) 管理应用，使用 `ASGITransport` 验证参数绑定和响应。
 
 ```python
-async with running(LibraryApi) as api:
+async with running(AccountApplication) as api:
     transport = httpx.ASGITransport(app=api)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/api/readers/7")
+        response = await client.get("/accounts/7")
+        assert response.json() == {"id": 7}
 ```
 
-走真实的套接字：给 `Gateway` 的子类写 `port = 0`，见 [Web 服务器](server.md)。
+对于需要套接字的测试，可以在 [Web 服务器](server.md) 子类中指定 `port = 0`。
 
-httpx 不支持 WebSocket，WebSocket 接口走真实的套接字测，客户端用 `websockets`：
+以下片段假定 `Gateway` 托管了包含 `RoomApi` 的应用，客户端使用 `websockets` 连接。
 
 ```python
 async with running(Gateway) as gateway:     # Gateway 的子类，port = 0

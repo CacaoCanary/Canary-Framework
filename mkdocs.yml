@@ -62,7 +62,15 @@ plugins:
           site_description: Python 依赖注入与资源生命周期管理。核心零第三方依赖，可按需扩展 ASGI 应用和出站 HTTP 客户端。
           nav_translations:
             Home: 首页
-            Why Canary: 为什么选 Canary
+            Framework Overview: 框架概述
+            Getting Started: 入门指南
+            Web Service: 开发 Web 服务
+            FastAPI Integration: 集成 FastAPI
+            Core Technologies: 核心技术
+            Application Integration: 应用集成
+            Appendices: 附录
+            Release Notes: 版本与迁移
+            Framework Selection and Comparison: 框架选型与比较
             What's New in 2.1: 2.1 新特性
             What's New in 2.0: 2.0 新特性与迁移
             What's New in 1.4: 1.4 新特性
@@ -71,29 +79,25 @@ plugins:
             What's New in 1.1: 1.1 新特性
             What's New in 1.0: 1.0 新特性
             Quick Start: 快速开始
-            Guide: 指南
-            Units: 单元
-            Dependencies: 依赖
+            Unit Definitions: 单元定义
+            Dependency Injection: 依赖注入
             Lifecycle: 生命周期
-            Execution contexts: 执行上下文
+            Execution Contexts: 执行上下文
             Logging: 日志
-            Patterns: 常见用法
-            Extensions: 扩展
+            Application Lifecycle Management: 应用生命周期管理
             Web: Web 开发
-            Cloud: Cloud 服务调用
             Testing: 测试
-            Configuration: 配置
-            Web Application: Web 应用
+            Externalized Configuration: 外部化配置
+            Web Applications: Web 应用
             HTTP: HTTP
-            Request injection: 请求依赖注入
-            Middleware and guards: 中间件与拦截器
+            Request Dependency Injection: 请求依赖注入
+            Middleware and Guards: 中间件与拦截器
             OpenAPI: OpenAPI
             Observability: 可观测性
             Web Server: Web 服务器
             HTTP Client: HTTP 客户端
-            Reference: 参考
             API Reference: API 参考
-            Architecture: 架构
+            Architecture: 框架架构
             Versioning & Compatibility: 版本与兼容性
             Upgrading from 0.9.x: 从 0.9.x 升级
             Project: 项目
@@ -103,6 +107,7 @@ plugins:
 
 markdown_extensions:
   - admonition
+  - def_list
   - pymdownx.highlight:
       anchor_linenums: true
       pygments_lang_class: true
@@ -124,33 +129,37 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Quick Start: quickstart.md
-  - Why Canary: why-canary.md
-  - What's New in 2.1: whats-new-2.1.md
-  - Guide:
-      - Units: canary.md
-      - Dependencies: dependency-injection.md
+  - Framework Overview: overview.md
+  - Getting Started:
+      - Quick Start: quickstart.md
+      - Web Service: web-service.md
+      - FastAPI Integration: fastapi.md
+  - Core Technologies:
+      - Unit Definitions: canary.md
+      - Dependency Injection: dependency-injection.md
       - Lifecycle: lifecycle.md
-      - Execution contexts: context.md
+      - Execution Contexts: context.md
+      - Application Lifecycle Management: patterns.md
       - Logging: logging.md
-      - Patterns: patterns.md
-  - Extensions:
-      - Testing: extensions/test.md
-      - Configuration: extensions/config.md
+  - Testing: extensions/test.md
   - Web:
-      - Web Application: extensions/app.md
+      - Web Applications: extensions/app.md
       - HTTP: extensions/http.md
-      - Request injection: extensions/injection.md
-      - Middleware and guards: extensions/middleware.md
+      - Request Dependency Injection: extensions/injection.md
+      - Middleware and Guards: extensions/middleware.md
       - OpenAPI: extensions/openapi.md
       - Observability: extensions/observability.md
       - Web Server: extensions/server.md
-  - Cloud:
+  - Application Integration:
+      - Externalized Configuration: extensions/config.md
       - HTTP Client: extensions/client.md
-  - Reference:
-      - API Reference: api-reference.md
+  - API Reference: api-reference.md
+  - Appendices:
       - Architecture: architecture.md
+      - Framework Selection and Comparison: why-canary.md
       - Versioning & Compatibility: versioning.md
+  - Release Notes:
+      - What's New in 2.1: whats-new-2.1.md
       - What's New in 2.0: whats-new.md
       - What's New in 1.4: whats-new-1.4.md
       - What's New in 1.3: whats-new-1.3.md

@@ -55,18 +55,37 @@ Ruff 和严格模式的 mypy 检查源码与测试。提交钩子使用已同步
 Ruff and strict mypy check the library and tests. The hooks use the synced project environment.
 For hot-path changes, include the baseline revision, workload, command and results in the PR.
 
+## 文档结构 / Documentation structure
+
+入门指南以一项可以完成的任务为线索，写明运行条件、完整代码和预期结果。参考章节应能独立查阅，
+先说明概念及其适用范围，再用小例子解释行为、默认值和限制。多个章节涉及同一条规则时，
+在定义该规则的章节详细说明，其他章节链接到那里。中英文文档使用相同的示例和显式锚点。
+
+A getting started guide takes the reader through a task, including prerequisites, complete code,
+and expected results. Reference sections should stand on their own. Introduce the concept and
+its scope, then use focused examples to explain behavior, defaults, and limitations. Document
+a rule in the section that defines it and link to it from other sections. Keep examples and
+explicit anchors consistent across both languages.
+
 ## 可运行的文档示例 / Runnable documentation examples
 
-完整示例应在中英文页面中都提供。参照 `docs/zh/quickstart.md`，在带有 `title="main.py"`
+完整示例应在中英文页面中都提供。参照 `docs/zh/extensions/openapi.md`，在带有 `title="main.py"`
 的 Python 代码块前单独写一行 `<!-- verify -->`，紧接一个标题为 `python main.py` 的
 `text` 代码块，写入程序的标准输出。运行 `uv run pytest tests/test_docs.py` 验证。
 每个程序都在独立的临时目录运行，使用固定输入，避免打印随机端口、耗时或对象地址。
 
-Provide complete programs in both languages. Follow `docs/en/quickstart.md`. Put
+Provide complete programs in both languages. Follow `docs/en/extensions/openapi.md`. Put
 `<!-- verify -->` on its own line above a Python block titled `main.py`, followed by a
 `text` block titled `python main.py` containing stdout. Run `uv run pytest tests/test_docs.py`
 to check the examples in fresh directories. Use deterministic inputs and avoid printing
 random ports, durations or object addresses.
+
+如果示例导入了前面章节的文件，在 `<!-- verify -->` 上一行写 `<!-- uses: quickstart.md#library.py -->`。
+路径相对于当前语言的文档目录。测试会把所指的完整示例放在新脚本旁边。
+
+If a program imports an earlier example, put `<!-- uses: quickstart.md#library.py -->` on the line
+above `<!-- verify -->`. The path is relative to the current language's docs. The test copies
+that example beside the new script.
 
 ## 分支与合并 / Branches and merging
 

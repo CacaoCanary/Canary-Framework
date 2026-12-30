@@ -1,8 +1,8 @@
 # Web 服务器
 
-`canary_framework.web.asgi.server` 的 `Server` 是一个监听端口的单元：监听是它的 `@start`，
-关闭是它的 `@stop`。它站在 ASGI 协议的服务器一侧，服务**任何** ASGI 应用——本框架的
-[应用单元](app.md)、一个 FastAPI 对象、手写的 `async def app(scope, receive, send)`。
+`canary_framework.web.asgi.server` 模块提供基于 Uvicorn 的 `Server` 单元。将服务器作为单元
+纳入依赖图后，应用可以在所有必要的依赖启动后开始监听，并在释放这些依赖前停止服务。
+`Server` 可以托管 [Canary 应用](app.md)、[第三方 ASGI 应用](#external-app)，或按路径将请求分发给多个应用。
 
 ```bash
 pip install "canary-framework[server]"
@@ -11,7 +11,7 @@ pip install "canary-framework[server]"
 !!! note "暂行 API"
     扩展包在稳定之前可能在次版本中调整，见[版本与兼容性](../versioning.md#extensions)。
 
-## 端口什么时候可用？ {#port}
+## 端口绑定 {#port}
 
 先用 `pip install "canary-framework[web]" httpx` 安装应用、服务器和示例所用的测试客户端。
 这里仅监听本机回环地址，`port = 0` 让操作系统选择空闲端口。程序发出一次真实的 HTTP 请求后自动退出。
@@ -59,12 +59,15 @@ after stop: 0
 ```
 
 进入上下文时已经可以向实际端口发送请求。退出后 `port` 恢复为声明值，创建新实例时需要重新读取。
-如果只关心参数绑定，用 [ASGITransport](app.md#trace) 就够了。要验证端口、监听或停机行为，再像这里一样走套接字。
+涉及端口绑定、监听和停机行为的测试需要通过套接字访问服务。对于参数绑定测试，可以使用进程内的 [ASGITransport](app.md#trace)。
 
 每个 HTTP 请求和 WebSocket 连接都有独立的[执行上下文](../context.md)，手写 ASGI 应用
 也能用 `Context.current()`。服务器先通知长连接关闭，再由应用等待执行结束并归还资源。
 
-## 依赖即服务
+## 在同一端口上托管多个应用
+
+以下示例假定业务应用 `LibraryApi` 声明路径 `/`，指标应用 `Metrics` 声明路径 `/metrics`。
+两个应用由同一个 `Gateway` 实例提供服务。
 
 ```python
 from canary_framework import dep
@@ -83,17 +86,15 @@ async with Gateway():
     ...
 ```
 
-`Server` 直接依赖的单元里，**可调用并且声明了 `path`** 的就是应用，各自在它的端口上应答
-自己的 `path`。两个条件缺一不可：数据库、配置不可调用；一个恰好写了 `__call__` 的策略对象
-没有 `path`——它们都只是普通依赖。
+`Server` 在直接依赖中查找可调用并且声明了 `path` 的单元，将它们注册为应用。
+因此，可调用的策略单元若未声明 `path`，仍作为普通依赖参与生命周期管理。
 
 | 阶段 | `Server` 做的事 |
 |---|---|
 | `@start` | 绑定端口并开始服务。它依赖的单元此时都已启动 |
 | `@stop` | 停止接收新连接，等在途请求结束 |
 
-应用是被依赖的一方，所以它们的 `@start` 先于监听、`@stop` 晚于关闭——数据库也一样。这就是
-依赖顺序，不需要另外安排。
+应用和应用所依赖的数据库都按[单元生命周期](../lifecycle.md)的规则参与启动和关闭。
 
 当图还要求 `start` 之后的阶段时，监听端口可能已经绑定，`App` 要等整图就绪后才接受请求。
 对外发布地址前应检查整图就绪状态。停机开始后服务器会通知长连接关闭，避免自定义退出阶段
@@ -106,9 +107,9 @@ async with Gateway():
 - 同一个应用单元可以被两个 `Server` 依赖，例如对外一个端口、对内一个端口；它仍然只有一个
   实例。
 
-## 手写的应用单元
+## 自定义 ASGI 单元
 
-一个可调用、声明了 `path` 的单元就是应用单元，不需要继承什么：
+应用单元可以直接实现 ASGI 接口。以下单元通过 `path` 指定其负责处理的路径。
 
 ```python
 class Metrics(Canary):
@@ -120,81 +121,43 @@ class Metrics(Canary):
         await self.registry.asgi_app(scope, receive, send)
 ```
 
-## 别的框架的应用
+## 第三方 ASGI 应用 {#external-app}
 
-<a id="external-app"></a>
+在 `@init` 回调中设置 `self.app`，可以显式指定服务器使用的 ASGI 应用。此时服务器将全部请求
+交给该对象处理。若还需要通过依赖注入得到的其他应用，可以使用 [`dispatch`](#dispatch) 组合它们。
 
-在 `@init` 里给 `self.app` 赋任何一个 ASGI 应用。赋了值就以它为准，依赖的应用单元不再自动
-加入：
+### ASGI 生命周期协议 {#lifespan}
+
+`Server` 默认使用 `lifespan="off"`。对于通过依赖关系启动的 Canary 单元，生命周期已由依赖图管理。
+如果由第三方应用的 lifespan 回调初始化连接池等资源，则需要向该应用发送启动和关闭消息。
+以下定义为 FastAPI 应用启用此协议。
 
 ```python
-fastapi_app = FastAPI()
+from fastapi import FastAPI
+
+from canary_framework import init
+from canary_framework.web.asgi.server import Server
 
 
-class Gateway(Server):
-    port = 8010
-
+class Gateway(Server, lifespan="on"):
     @init
-    def build(self) -> None:
-        self.app = fastapi_app
+    def configure(self) -> None:
+        self.app = FastAPI()
 ```
 
-### 应用自己的 lifespan
+服务器在 `@start` 阶段等待应用启动，启动失败会触发依赖图的回滚。正常关闭时，服务器在
+`@stop` 阶段等待应用退出。消息只发送给 `self.app`。`dispatch` 自行应答 lifespan 消息，
+不会将消息转发给它组合的应用。已经由依赖图启动的 Canary 应用收到启动消息时不会重复启动。
 
-`Server` 默认不向应用发 ASGI 的 lifespan 消息：启动与回收归 Canary 的生命周期。这对"先只换
-服务器"的迁移是个坑——老应用写在 `lifespan` / `on_event("startup")` 里的连接池、缓存预热会
-**悄悄不执行**，而接口照样能通。两种处理：
+[集成 FastAPI](../fastapi.md#server) 介绍了如何将共享服务交给服务器管理，以及如何在接口中取得这些服务。
 
-- 用类参数打开：`class Gateway(Server, lifespan="on")`。应用的启动发生在 `Server` 的 `@start`
-  里、监听之前，回收发生在 `@stop` 里；应用启动失败就是 `Server` 启动失败，已启动的依赖
-  照常回收。本框架的应用单元此时已由 Canary 启动，只会应答，不会被重复驱动。
-  它只对赋给 `self.app` 的那个应用生效：[`dispatch`](#dispatch) 对 lifespan 只应答、不转发，
-  经它拼进去的应用收不到这些消息。
-- 或者把那部分搬成一个单元的 `@start` / `@stop`，让 `Server` 依赖它——迁移的终点通常是这个。
-
-### 在别的框架的接口里用单元
-
-别的框架的接口是模块级函数，不是单元的方法，依赖没法写成 `dep()`，要在请求时去图上取。
-以 FastAPI 为例，这座桥十来行：
-
-```python
-from canary_framework import Canary
-from canary_framework.test import unit
-from fastapi import Depends, FastAPI, Request
-
-
-def attach(app: FastAPI, root: Canary) -> None:
-    app.state.graph = root          # 在 Server 的 @init 里调用：attach(fastapi_app, self)
-
-
-def use[T: Canary](cls: type[T]) -> T:
-    async def resolve(request: Request) -> T:       # 必须是 async def
-        return unit(request.app.state.graph, cls)
-
-    return Depends(resolve)
-
-
-@fastapi_app.get("/readers/{reader_id}")
-async def show(reader_id: int, readers: ReaderService = use(ReaderService)) -> Reader:
-    return await readers.get(reader_id)
-```
-
-两点：
-
-- **依赖函数写成 `async def`。** FastAPI 会把同步的依赖函数放进线程池，每个请求多一次线程
-  切换；这里只是查一次字典，实测写成同步的会让吞吐掉到三分之一。
-- **按类型取单元用 `canary_framework.test.unit`。** 它虽然放在 `test` 包里，做的就是"从一张
-  图上按类型取回单元"这一件事，生产代码里用它没有问题。
-
-## 路径怎么分发 { #dispatch }
+## 路径分发 { #dispatch }
 
 请求按**最长前缀**交给应用，前缀按整段匹配：`/api` 应答 `/api` 与 `/api/...`，不应答
 `/apix`；`/` 应答其余一切。没有匹配时 HTTP 得到 404。
 
-只转发，不改写：应用看到的仍是完整路径，所以应用自己的路由要包含这个前缀。这不是 Starlette
-意义上的"挂载"。
-
-自动拼装用的是 `canary_framework.web.asgi.dispatch`，需要手动拼时直接用它：
+应用收到的路径保留完整前缀，因此应用自己的路由也需要包含前缀。
+服务器使用 `canary_framework.web.asgi.dispatch` 组合应用。以下示例显式配置分发规则。
 
 ```python
 from canary_framework.web.asgi import dispatch
@@ -209,7 +172,7 @@ class Gateway(Server):
         self.app = dispatch({"/legacy": legacy_app, "/": self.api})
 ```
 
-## uvicorn 的配置
+## Uvicorn 配置
 
 `target` 由 Canary 用来选择生命周期阶段。其余服务器选项传给 `uvicorn.Config`，子类继承未覆盖的选项。
 
@@ -235,24 +198,20 @@ WebSocket 升级前会交还原始传输。显式指定 `http="h11"` 可使用 u
 
 ### 停机与协议选项
 
-`timeout_graceful_shutdown` 值得设。不设时 `@stop` 会一直等到在途请求全部结束：一个不结束
-的长连接就能让停机卡住，排在它后面的数据库等依赖也得不到回收，进程最后被强行杀掉。
+`timeout_graceful_shutdown` 限制服务器等待在途请求完成的时间。未设置时，一个长期等待的连接
+可能阻止 `@stop` 返回，从而延迟数据库等依赖的释放。
 
-地址用 `host` / `port` 类属性。`app`、`host`、`port`、`uds`、`fd`、`reload`、`workers` 在这里
-另有归属，不能作为类参数，传了会在定义类时抛出 `TypeError`。`lifespan` 默认是 `"off"`，见上文。
+`host` 和 `port` 使用类属性配置。将 `app`、`host`、`port`、`uds`、`fd`、`reload` 或 `workers`
+作为类参数传入会在定义类时触发 `TypeError`。有关 `lifespan` 的默认值，请参阅 [ASGI 生命周期协议](#lifespan)。
 
-uvicorn 本身不带 WebSocket 实现，`canary-framework[server]` 一并装上 `wsproto`，服务器单元默认用它
-（`ws="wsproto"`）。没有选 uvicorn 在装了 `websockets` 时默认的 websockets-sansio：应用以 HTTP
-响应拒绝握手时（见 [Web 应用 › WebSocket](app.md#websocket)），它会误报一条 "ASGI callable
-returned without completing handshake." 错误日志。要换实现，写类参数 `ws=...`。
+`canary-framework[server]` 安装 `wsproto` 并将其作为默认 WebSocket 实现。
+使用 websockets-sansio 时，[通过 HTTP 响应拒绝握手](app.md#websocket)可能产生一条误报的
+`ASGI callable returned without completing handshake.` 日志。可以通过类参数 `ws` 选择其他实现。
 
-## 进程归 Canary {#process}
+## 进程生命周期 {#process}
 
-生命周期由 Canary 驱动，因此：
-
-- 服务器不接管信号，何时退出由进程入口决定；
-- 没有 `--reload` 与 `--workers`。需要它们时不用 `Server`，把[应用单元](app.md)直接交给
-  uvicorn。
+进程入口负责处理退出信号，`Server` 不安装信号处理器。需要使用 `--reload` 或 `--workers` 时，
+可以将[应用单元](app.md)直接交给 Uvicorn 命令行运行。
 
 只等系统信号时，监听器提前退出，主协程却可能还在等待。比如设置 `limit_max_requests=1` 后，
 第一条请求处理完，监听任务就会正常返回。下面的 Unix 入口同时等待退出信号和
@@ -293,7 +252,7 @@ async def main() -> None:
 `listener` 是观察任务。取消它只停止等待，实际监听器仍由 `Server` 的停止钩子关闭。
 监听失败时，`await listener` 会抛出原异常。
 
-`Server` 不必是根单元。守护进程顺带开一个管理端口，就是根上多一条 `dep(AdminServer)`。
+`Server` 也可以作为其他单元的依赖。例如，后台服务可以通过 `dep(AdminServer)` 公开管理端口。
 
 ## 测试
 

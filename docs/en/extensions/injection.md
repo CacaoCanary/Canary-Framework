@@ -1,18 +1,21 @@
-# Request dependency injection
+# Request Dependency Injection
 
-Use `dep()` for shared application units. Give each request its own data by marking endpoint
-parameters with `Annotated[T, Inject(provider)]`. For WebSocket endpoints, one connection
-shares the results of its providers across all messages.
+Dependencies in a web application often have different lifetimes. For example, a connection
+pool is available for the lifetime of the application, while a connection participating in
+a transaction belongs to a single request. An application can reference a pool unit with
+[`dep()`](../dependency-injection.md). An endpoint method can declare an argument of type
+`Annotated[T, Inject(provider)]` to obtain a value from a provider during request processing.
 
-Import `Context` from `canary_framework` and declare `ctx: Context` on a handler or provider.
-OpenAPI omits this parameter. A handler receives `call`. A provider receives its declared
-lifetime, defaulting to `request`. `Context.current()` always points to the innermost execution.
-To keep a resource through transmission, use the request provider's `await ctx.enter(...)`
-or `await request.enter(...)`. Both use [execution contexts](../context.md).
+A provider can declare its own inputs and depend on other providers. During initialization,
+Canary resolves these dependencies and includes all external inputs in the endpoint's
+[parameter binding](app.md#parameters). Providers run only after those inputs pass validation.
 
-## Providers and their inputs
+## Provider Invocation and Result Sharing {#providers}
 
-Both the endpoint and `greeting` need the language. Send two requests and count the calls to `Language`. Run `pip install "canary-framework[app]" httpx` for this example.
+Within a request, multiple references to the same provider share the result of its first
+invocation. For example, the following endpoint returns both a greeting and its language.
+It depends on `Language` directly and indirectly through `greeting`. The example requires
+`canary-framework[app]` and `httpx`.
 
 <!-- verify -->
 ```python title="languages.py"
@@ -76,10 +79,7 @@ shares the result between the endpoint and `greeting`. Declare a callable unit t
 through `provide` before startup works here too. A provider can also be a function, coroutine
 function or callable object. Keep request data off shared unit attributes.
 
-At `@init`, the application resolves the provider graph. Providers follow the same parameter
-binding rules as endpoints. A provider may consume a path parameter on behalf of the endpoint.
-For each request, the application validates the inputs of the whole graph before calling any
-provider, then calls providers in dependency order. Providers are responsible for returning
+A provider may be the sole consumer of a path variable. Providers are responsible for returning
 the declared types. In the endpoint table an injected parameter has `source="inject"` and
 `param.inputs` lists its provider's parameters.
 
@@ -87,7 +87,20 @@ Cycles, duplicate markers, defaults on injected parameters and conflicting scope
 provider raise `DeclarationError`. Define providers and units at module scope so Python can
 resolve postponed annotations.
 
-## When resources are released
+## Request Resource Lifecycle {#transactions}
+
+In a generator provider, `yield` separates acquisition from release. The choice of scope
+depends on whether the last use occurs within the method or while sending the response body.
+The [transaction example](../web-service.md#transactions) illustrates how the timing of a
+commit affects error handling.
+
+On WebSockets, the connection shares provider results across all of its messages.
+
+Import `Context` from `canary_framework` and declare `ctx: Context` on a handler or provider.
+OpenAPI omits this parameter. A handler receives `call`. A provider receives its declared
+lifetime, defaulting to `request`. `Context.current()` always points to the innermost execution.
+To keep a resource through transmission, use the request provider's `await ctx.enter(...)`
+or `await request.enter(...)`. Both use [execution contexts](../context.md).
 
 An ordinary `return` passes a value. A shared client or pool stays with its owner even when it
 implements `__aenter__`. For a request resource, yield once or register it in an async provider.
@@ -141,7 +154,7 @@ transaction = await request.enter(database.begin(), scope="call")
 `socket.enter(...)` works the same way. Each explicit call to `enter` acquires a resource.
 Use declarative injection to share one result by provider identity.
 
-## Failure and cancellation
+## Failure and Cancellation
 
 When an endpoint or a provider raises an exception, cleanup receives the exception before
 `@error` builds an error response. A failed commit can be handled the same way. On disconnect, resources receive

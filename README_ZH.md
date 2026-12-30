@@ -1,8 +1,7 @@
 <h1 align="center">Canary Framework</h1>
 
 <p align="center">
-  面向普通 Python 类的<strong>依赖注入</strong>与<strong>生命周期</strong>框架
-  —— 纯标准库，零依赖。
+  为 Python 异步应用管理<strong>依赖注入</strong>和<strong>资源生命周期</strong>。核心只用标准库。
 </p>
 
 <p align="center">
@@ -14,110 +13,84 @@
 
 <p align="center">
   <a href="README.md">English</a> ·
-  <a href="https://cacaocanary.github.io/Canary-Framework/">文档</a> ·
+  <a href="https://cacaocanary.github.io/Canary-Framework/zh/overview/">文档</a> ·
   <a href="CHANGELOG.md">变更日志</a>
 </p>
 
+Canary Framework 为 Python 异步应用提供统一的依赖注入和生命周期管理机制。
+应用由一组称为**单元**的对象组成。每个单元声明自己使用的其他单元，以及初始化、启动和关闭时需要执行的操作。
+框架根据这些声明创建并共享实例，安排回调顺序，在启动失败时回收已经获取的资源。
+
+核心包可独立用于命令行程序、后台服务和现有的异步应用。可选模块提供外部化配置、ASGI Web 应用、服务器和 HTTP 客户端。
+
+[框架概述](https://cacaocanary.github.io/Canary-Framework/zh/overview/) · [入门指南](https://cacaocanary.github.io/Canary-Framework/zh/quickstart/) · [API 参考](https://cacaocanary.github.io/Canary-Framework/zh/api-reference/) · [版本与兼容性](https://cacaocanary.github.io/Canary-Framework/zh/versioning/)
+
 ## 安装
 
+Canary 需要 Python 3.12 或更高版本。默认安装仅依赖标准库。
+
 ```bash
-pip install canary-framework
+python -m pip install canary-framework
 ```
 
-需要 Python 3.12 或更高版本。默认安装等同于 `canary-framework[core]`，不引入任何第三方依赖。
+## 编程模型
 
-## 模型
-
-继承 `Canary` 即为一个**单元**：用 `dep()` 声明它依赖谁，用 `@init` / `@start` / `@stop`
-声明它在各阶段做什么。启动一个单元，它的依赖按依赖顺序就位；退出时逆序回收。
+以下示例定义一个数据源和一个账户存储库。数据源负责管理 SQLite 内存数据库的连接，
+存储库使用该连接按编号查询账户。将示例保存为 `accounts.py` 并执行 `python accounts.py`，程序输出 `Ada`。
 
 ```python
 import asyncio
+import sqlite3
 
-from canary_framework import Canary, dep, init, start, stop
-
-
-class Config(Canary):
-    @init
-    def load(self) -> None:
-        self.dsn = "postgresql://localhost/dev"
+from canary_framework import Canary, dep, start, stop
 
 
-class Database(Canary):
-    config = dep(Config)
+class DataSource(Canary):
+    connection: sqlite3.Connection | None = None
 
     @start
-    async def connect(self) -> None:
-        print(f"连接 {self.config.dsn}")
+    def open(self) -> None:
+        self.connection = sqlite3.connect(":memory:")
+        self.connection.execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT)")
+        self.connection.execute("INSERT INTO accounts VALUES (1, 'Ada')")
 
     @stop
-    async def close(self) -> None:
-        print("断开连接")
+    def close(self) -> None:
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
 
 
-class UserService(Canary):
-    database = dep(Database)
+class AccountRepository(Canary):
+    source = dep(DataSource)
+
+    def find_name(self, account_id: int) -> str | None:
+        db = self.source.connection
+        assert db is not None
+        row = db.execute("SELECT name FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        return row[0] if row else None
 
 
 async def main() -> None:
-    async with UserService() as service:
-        print(service.database.config.dsn)
+    async with AccountRepository() as accounts:
+        print(accounts.find_name(1))
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
-```
-连接 postgresql://localhost/dev
-postgresql://localhost/dev
-断开连接
-```
+`AccountRepository` 是本次运行的根单元。进入 `async with` 时，框架解析 `dep(DataSource)`，
+创建数据源并调用 `open()`。在同一个根下，其他声明了相同依赖的单元也会得到这个数据源实例。
+退出上下文时，Canary 在所有使用者停止后调用 `close()`。
+如果创建表时出错，框架也会调用 `close()` 释放已经打开的连接。
 
-## 两条规则
+## 参考文档
 
-**进入**依赖在前：一个单元进入某个阶段之前，它的依赖已经完成该阶段。同一个单元的同一个
-阶段只运行一次，无论有多少单元依赖它；互不依赖的单元同时进入。
-
-**释放**时使用者先于依赖退出。一个根统一驱动整张图一次，启动失败会在抛错前释放已经获取的资源。
-要再次运行，创建新的根实例。
-
-根在钩子执行前检查完整计划。声明 `class Service(Canary, target=serving)` 即可选择额外的
-[就绪阶段](docs/zh/lifecycle.md#custom-phases)，嵌入其他宿主时依然生效。
-
-## 亮点
-
-- **类型完整。** `self.config` 就是 `Config`，`async with service` 交出你自己的类型，
-  `dep(不是单元的类)` 是一个类型错误。不需要任何插件。
-- **普通类。** 装饰器只在方法上打标记；单元可继承、可混入、可嵌套，生命周期方法也可以
-  覆盖并用 `super()` 组合。
-- **失败路径是设计的一部分。** `start()` 失败会先释放它启动的单元再抛出；`stop()` 是唯一的回收
-  路径，正常结束与失败结束共用，重复调用幂等。重试使用新实例。
-- **不靠 mock 的测试替身。** `scope_of(service).provide(Database, FakeDatabase())` 在整张图上
-  替换一个依赖，替身走自己的生命周期。
-- **[就绪和结束](docs/zh/lifecycle.md#entry)。** `@start` 返回 `Running(work)` 后，依赖者可以启动。
-  用 `await entry_of(unit).wait()` 观察这轮工作的结束。
-- **默认并发。** 互不依赖的单元同时启动、同时停止，由依赖图调度。
-- **零依赖。** 有一条测试断言：`import canary_framework` 不会带入任何第三方包，也不会带入扩展包。
-
-## 接入宿主
-
-核心不认识任何外壳 —— HTTP、CLI、定时任务、消息消费者都由你决定：
-
-```python
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    async with UserService() as service:
-        app.state.service = service
-        yield
-
-
-app = FastAPI(lifespan=lifespan)
-```
+- [单元定义](https://cacaocanary.github.io/Canary-Framework/zh/canary/)、[依赖注入](https://cacaocanary.github.io/Canary-Framework/zh/dependency-injection/)和[生命周期](https://cacaocanary.github.io/Canary-Framework/zh/lifecycle/)介绍对象的创建、共享和回收。
+- [执行上下文](https://cacaocanary.github.io/Canary-Framework/zh/context/)和[应用生命周期管理](https://cacaocanary.github.io/Canary-Framework/zh/patterns/)介绍单次执行的资源管理、宿主集成和停机处理。
+- [开发 Web 服务](https://cacaocanary.github.io/Canary-Framework/zh/web-service/)和[集成 FastAPI](https://cacaocanary.github.io/Canary-Framework/zh/fastapi/)分别演示如何构建 ASGI 应用和接入已有应用。
+- [框架架构](https://cacaocanary.github.io/Canary-Framework/zh/architecture/)与[框架选型与比较](https://cacaocanary.github.io/Canary-Framework/zh/why-canary/)介绍设计取舍和适用范围。
 
 ## 扩展包
 
@@ -125,51 +98,16 @@ app = FastAPI(lifespan=lifespan)
 
 | 安装项 | 包含的能力 |
 |---|---|
-| `core`（默认） | 依赖注入、生命周期、[执行上下文](docs/zh/context.md)和[测试辅助](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) |
+| `core`（默认） | 依赖注入、生命周期、[执行上下文](https://cacaocanary.github.io/Canary-Framework/zh/context/)和[测试辅助](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) |
 | `config` | [配置管理](https://cacaocanary.github.io/Canary-Framework/zh/extensions/config/) |
 | `app` | [ASGI 应用](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/)，含表单、文件上传和 OpenAPI |
 | `server` | [ASGI 服务器](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/)，含 WebSocket 支持 |
 | `web` | `app` + `server` |
-| `cloud` | 基于 HTTPX 的出站 [Client](docs/zh/extensions/client.md)，可独立于 Web 使用 |
+| `cloud` | 基于 HTTPX 的出站 [Client](https://cacaocanary.github.io/Canary-Framework/zh/extensions/client/)，可独立于 Web 使用 |
 | `all` | 全部运行时功能，即 `config` + `web` + `cloud` |
 | `docs` | MkDocs 文档构建工具 |
 | `test` | pytest、异步测试、覆盖率和 Hypothesis |
 | `dev` | `all` + `test`，另含跨框架测试、代码检查和提交钩子工具 |
-
-用 `dep()` 共享连接池，用 [`Inject`](docs/zh/extensions/injection.md) 在每次请求时获取事务，
-在发送响应前提交或回滚。同一组接口还支持 [HTTP 流与文件](docs/zh/extensions/http.md)、
-[中间件与拦截器](docs/zh/extensions/middleware.md)、[OpenAPI](docs/zh/extensions/openapi.md)
-和[请求指标](docs/zh/extensions/observability.md)。
-
-```python
-from canary_framework import dep
-from canary_framework.web.asgi.app import App, Router, get
-from canary_framework.web.asgi.server import Server
-
-
-class ReaderApi(Router, prefix="/readers"):
-    readers = dep(ReaderService)
-
-    @get("/{reader_id}")
-    async def show(self, reader_id: int) -> Reader:
-        return await self.readers.get(reader_id)
-
-
-class LibraryApi(App):
-    readers = dep(ReaderApi)
-
-
-class Gateway(Server):
-    api = dep(LibraryApi)  # 再依赖一个应用单元，它就共用这个端口
-    port = 8010
-
-
-async with Gateway():  # 依赖先启动，然后开始监听
-    ...
-```
-
-应用与服务器只认 ASGI 协议，所以也可以拆开用：`app = LibraryApi()` 之后 `uvicorn main:app`，
-或者让 `Server` 服务一个 FastAPI 应用。
 
 ## 稳定性
 
@@ -177,18 +115,9 @@ async with Gateway():  # 依赖先启动，然后开始监听
 核心的稳定公开 API 在次版本中保持兼容。Canary 只在主版本升级时移除这些 API，
 并至少提前一个次版本发出弃用警告。扩展包的 API 目前是暂行的，可能在次版本中调整。
 
-**2.0 兼容性例外。** 本次升级不经过提前告警版本，请先阅读 [1.x → 2.0 迁移指南](docs/zh/whats-new.md)。
+**2.0 兼容性例外。** 本次升级不经过提前告警版本，请先阅读 [1.x → 2.0 迁移指南](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)。
 
-## 文档
-
-- [为什么选 Canary](https://cacaocanary.github.io/Canary-Framework/zh/why-canary/)——适合与不适合的
-  场景，以及与 dishka、dependency-injector、injector、FastAPI `Depends` 的实测对比
-- [文档站](https://cacaocanary.github.io/Canary-Framework/zh/)——
-  [快速开始](https://cacaocanary.github.io/Canary-Framework/zh/quickstart/)、
-  [2.1 新特性](https://cacaocanary.github.io/Canary-Framework/zh/whats-new-2.1/)、
-  [2.0 新特性与迁移](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)、
-  [常见用法](https://cacaocanary.github.io/Canary-Framework/zh/patterns/)、
-  [从 0.9.x 升级](https://cacaocanary.github.io/Canary-Framework/zh/upgrading-from-0.9/)
+[2.1 新特性](https://cacaocanary.github.io/Canary-Framework/zh/whats-new-2.1/) · [从 0.9.x 升级](https://cacaocanary.github.io/Canary-Framework/zh/upgrading-from-0.9/)
 
 ## 社区
 

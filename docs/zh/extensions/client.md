@@ -4,13 +4,11 @@ lab: client
 
 # HTTP 客户端
 
-两次查询共用一个连接池，第二次会带上第一次的请求标识吗？
+`canary_framework.cloud.client.Client` 将 HTTPX 异步客户端作为单元纳入应用的生命周期。
+使用同一客户端单元的服务共享连接池。每次出站调用的请求标识和剩余时间取自当时的
+[执行上下文](../context.md)。这使得各次调用可以复用网络连接，同时保留各自的请求信息。
 
-订单服务通过 `dep()` 共享一个 `Client` 单元。它持有原生的 `httpx.AsyncClient`，随服务一起启停。每次查询都有自己的 [`Context`](../context.md)。下面只有第一次查询绑定了请求标识。
-
-<!-- canary-calls -->
-
-## 选择安装项 {#install}
+## 安装 {#install}
 
 只发请求的后台任务用 `[cloud]`。网关还要接收请求，加上 ASGI 应用即可。需要 Canary 同时监听端口时，再选择带服务器的组合。
 
@@ -38,10 +36,46 @@ Cloud 与 Web 的接口都遵循[扩展兼容性约定](../versioning.md#extensi
 ??? info "从源码运行示例"
     在仓库根目录执行 `pip install ".[cloud]"`。要同时运行网关示例，执行 `pip install ".[app,cloud]"`。
 
-## 跟踪两次查询 {#calls}
+## 客户端配置与生命周期
 
-保存为 `users.py`。用 HTTPX 的 `MockTransport` 模拟下游，无需联网。`peer` 打印收到的路径、
-请求标识和预算是否在 5 秒内。两次查询各自进入一个 `Context`，只有第一次绑定了 `REQUEST_ID`。
+应用可以为每个上游服务定义一个 `Client` 子类，将公共地址和网络选项与该服务的操作声明在一起。
+以下示例假定目录服务为每个商品返回一个 JSON 对象。
+
+```python
+from canary_framework.cloud.client import Client
+
+
+class CatalogClient(Client):
+    base_url = "https://catalog.example"
+    timeout = 5.0
+
+    async def product(self, product_id: int) -> dict:
+        response = await self.http.get(f"/products/{product_id}")
+        response.raise_for_status()
+        return response.json()
+```
+
+业务单元通过 `catalog = dep(CatalogClient)` 引用客户端。`product()` 决定如何处理错误状态码和响应正文。
+在此例中，`raise_for_status()` 将失败响应转换为 HTTPX 异常。框架不会自动重试请求。
+
+- 默认的 `build()` 在 `@start` 创建新的 `httpx.AsyncClient`。用 `base_url`、`timeout`
+  和 `limits` 配置它，也可以在 `@init` 从依赖的设置单元读取这些值。启动不会主动探测下游。
+- 只读属性 `http` 返回原生客户端。启动前和停止后读取会抛出 `LifecycleError`。
+  借用者不要自行关闭池或修改共享的 headers、cookies 和事件钩子。响应中的 `Set-Cookie`
+  仍可从本次响应读取，框架禁止它自动写入共享的 Cookie 容器。
+- 覆盖 `build()` 时，每次返回一个尚未打开的全新 `AsyncClient`，自行传入地址、超时、
+  TLS 和传输等参数。Canary 会保留已有 HTTPX 钩子，并安装 Cookie 策略与请求钩子。
+- 可覆盖 `async def prepare(self, request, ctx)`，只修改当前请求。它在每次发送前运行，
+  包括重定向。没有活动执行时 `ctx` 为 `None`。业务凭据的目标校验由添加凭据的代码负责。
+
+## 连接池共享与请求隔离 {#calls}
+
+以下两次查询使用同一个 `Client` 实例，分别在两个 `Context` 中执行。只有第一次查询绑定了 `REQUEST_ID`。
+
+<!-- canary-calls -->
+
+示例使用 HTTPX 的 `MockTransport` 在进程内模拟上游服务。`peer` 输出收到的路径、请求标识，
+以及预算是否在五秒以内。
 
 <!-- verify -->
 ```python title="users.py"
@@ -106,21 +140,6 @@ closed True
 第二次输出 `None`，因为前一个上下文的绑定已经结束。`same client True` 说明两个调用借用同一个客户端，
 `closed True` 说明根单元退出后它已关闭。内存传输没有建立 TCP 连接，不能据此判断实际复用了哪条连接。
 
-连接真实服务时，移除示例里的 `build()` 覆盖，换成真实的 `base_url` 即可。业务方法决定
-怎样解释状态码和响应体。框架保留 HTTPX 的原生返回值与异常，不自动重试。
-
-## 池归单元，请求归调用方
-
-- 默认的 `build()` 在 `@start` 创建新的 `httpx.AsyncClient`。用 `base_url`、`timeout`
-  和 `limits` 配置它，也可以在 `@init` 从依赖的设置单元读取这些值。启动不会主动探测下游。
-- 只读属性 `http` 返回原生客户端。启动前和停止后读取会抛出 `LifecycleError`。
-  借用者不要自行关闭池或修改共享的 headers、cookies 和事件钩子。响应中的 `Set-Cookie`
-  仍可从本次响应读取，框架禁止它自动写入共享的 Cookie 容器。
-- 覆盖 `build()` 时，每次返回一个尚未打开的全新 `AsyncClient`，自行传入地址、超时、
-  TLS 和传输等参数。Canary 会保留已有 HTTPX 钩子，并安装 Cookie 策略与请求钩子。
-- 可覆盖 `async def prepare(self, request, ctx)`，只修改当前请求。它在每次发送前运行，
-  包括重定向。没有活动执行时 `ctx` 为 `None`。业务凭据的目标校验由添加凭据的代码负责。
-
 ## 跨服务传播
 
 默认不复制入站请求头。按下游服务逐项选择传播内容。打开任一选项都需要绝对的 HTTP(S)
@@ -137,10 +156,10 @@ closed True
 截断到 15 位可表示的最大毫秒数。接收端取上游与本地限制中更短的一个。网络传输有耗时，
 调用方仍要自行约束整体等待时间。
 
-## 网关会转发哪些请求头？ {#gateway}
+## 网关中的请求头传播 {#gateway}
 
-安装 `pip install "canary-framework[app,cloud]"`，保存为 `gateway.py`。
-`ASGITransport` 把请求交给网关，`MockTransport` 让你看到用户服务收到的请求。两端都不需要监听端口。
+以下网关只启用了请求标识传播。示例使用 `canary-framework[app,cloud]`，由 `ASGITransport`
+调用网关，`MockTransport` 记录用户服务接收的请求头。
 
 <!-- verify -->
 ```python title="gateway.py"
@@ -208,14 +227,14 @@ Ada
 
 [Monitor](observability.md) 将入站标识绑定到 `REQUEST_ID`，`Users` 显式开启了标识传播。
 网关的 5 秒预算仍会限制本地网络操作，但下游没有收到预算头，也没有收到用户凭据。
-试着给 `Users` 加上 `forward_budget = True`，再运行一次。只有 `budget` 会变为 `True`。
+在 `Users` 上设置 `forward_budget = True` 会额外发送预算头。用户凭据的转发仍需由应用单独处理。
 
 ## 网络超时与执行预算
 
 无论是否发送预算头，Client 都会在发送前读取当前[执行预算](../context.md)。
 已经到期时抛出 `httpx.TimeoutException`。还有余量时，等待连接池、建连、读和写的上限分别
 取自身配置与剩余时间的较小值，只作用于本次请求。持续返回数据的流可能经历多次读取。
-想限制整个调用，使用 `asyncio.timeout_at(ctx.deadline)` 包住需要限制的工作。
+如需限制整个调用的时间，可以使用 `asyncio.timeout_at(ctx.deadline)` 指定整体截止时间。
 
 ## 流式转发
 

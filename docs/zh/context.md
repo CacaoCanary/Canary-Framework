@@ -1,15 +1,16 @@
 # 执行上下文
 
-一批任务共用一个数据库连接池，每个任务借一条连接。停机时，池什么时候可以关？
+`canary_framework.Context` 表示一次执行的生命周期。应用可以用它保存与本次执行关联的值，
+管理临时借用的资源，并在单元关闭时等待已开始的工作结束。一次 HTTP 请求、一条消息的处理或一项批处理任务
+都可以构成一次执行。
 
-`Scope` 记录哪些单元共用这个池。`Context(worker)` 再告诉内核，眼下有一次任务正在使用
-`worker`。就算停机已经开始，任务依然有机会提交或回滚、归还连接，然后才会轮到池的
-`@stop`。这套机制只需要核心包。
+`Scope` 和 `Context` 分别管理不同范围的状态。假设多个任务使用同一连接池。作用域保存连接池单元，
+每个任务的执行上下文则负责归还该任务从池中借出的连接。创建新的执行上下文不会重新实例化单元。
 
-## 看一次停机
+## 将执行与单元关联
 
-下面用一个打印归还动作的上下文管理器代替真实连接。子操作临时改了标签，父任务读到的值
-保持不变。留意最后两行的顺序。
+在异步上下文管理器中进入 `Context(worker)`，会在 `worker` 上登记一次执行。只有已就绪且仍接受工作的单元
+才能用于新的执行。在以下示例中，`Worker` 依赖 `Pool`，连接的归还操作由上下文管理器的 `finally` 子句表示。
 
 <!-- verify -->
 ```python title="context.py"
@@ -65,11 +66,14 @@ returned
 pool closed
 ```
 
-这里由另一个任务发起停机，退出 `Context` 后才等它完成。如果在执行内部直接
-`await worker.stop()`，停机与归还会相互等待，内核会抛出 `LifecycleError`。
-把停机包成任务后在执行内部等待它也会互等，宿主要在执行退出后再等待。
+`worker.stop()` 在独立任务中发起关闭。`stopped? False` 表示关闭操作仍在等待已登记的执行。
+退出 `job` 时，框架先归还连接，再允许关闭连接池。单元之间已经声明的依赖关系使这个顺序同样适用于共享资源。
 
-## 如何选边界
+!!! warning "在执行上下文中等待关闭"
+    在 `Context(worker)` 内部直接等待 `worker.stop()` 会使当前任务等待自身退出，框架会抛出 `LifecycleError`。
+    即使通过另一个任务发起关闭，在原上下文内部等待该任务仍可能造成死锁。应在退出上下文后等待关闭完成。
+
+## 值绑定和资源管理
 
 | 需要什么 | 写法 | 生命周期 |
 |---|---|---|
@@ -97,7 +101,61 @@ pool closed
   失败和取消会传到每层资源。若清理也失败，原异常保留，额外失败写入异常备注。
   如果业务成功而提交失败，提交错误会传给其余资源和调用方。
 
-### 取消恰好发生在归还期间
+### 子上下文与任务所有权 {#children}
+
+`asyncio` 创建任务时复制当前上下文变量，因此派生任务可以通过 `Context.current()` 获取父上下文。
+只有进入该上下文的任务才能修改绑定。并发操作需要写入各自的值时，可以在每个任务内部进入独立的子上下文。
+
+<!-- verify -->
+```python title="children.py"
+import asyncio
+
+from canary_framework import Context, Key, LifecycleError
+
+region = Key[str]()
+
+
+async def prepare(job, name):
+    parent = Context.current()
+    assert parent is job
+    error = None
+    try:
+        parent.bind(region, name)
+    except LifecycleError as exc:
+        error = type(exc).__name__
+    async with job.child() as local:
+        local.bind(region, name)
+        await asyncio.sleep(0)
+        return error, local.get(region)
+
+
+async def main():
+    async with Context() as job:
+        job.bind(region, "central")
+        async with asyncio.TaskGroup() as group:
+            north = group.create_task(prepare(job, "north"))
+            south = group.create_task(prepare(job, "south"))
+        print(north.result())
+        print(south.result())
+        print("parent", job.get(region))
+
+
+asyncio.run(main())
+```
+
+```text title="python children.py"
+('LifecycleError', 'north')
+('LifecycleError', 'south')
+parent central
+```
+
+两个任务对父上下文的写操作均引发 `LifecycleError`。进入 `job.child()` 后，各任务可以为同一个键绑定不同的值。
+父上下文中 `region` 的值始终为 `"central"`。
+
+`TaskGroup` 等待任务完成并传播错误。`Context` 等待已经进入的子上下文归还资源。
+任务从创建到进入子上下文之间可能存在调度延迟。将任务组放在父上下文内部可以确保父上下文在这一期间仍然有效。
+
+### 资源释放期间的取消
 
 进入和退出管理器必须在同一任务中完成，例如进入时创建的 `ContextVar` 令牌只能在原上下文中重置。
 若取消打断 `__aexit__`，框架给异常加上备注，继续退出外层管理器。它不会重试可能已经提交的操作。
@@ -168,7 +226,7 @@ pool closed
 这个例子让归还失败直接可见。生产环境还要给驱动设置期限，归还失败时丢弃连接。
 要求任务亲和性的驱动应使用其自身的取消和故障处理机制。
 
-## Web 里的边界
+## Web 应用中的执行上下文
 
 `App` 自动登记整条 HTTP 请求或 WebSocket 连接。一次 HTTP 处理先进入 `request`，再进入
 `call`。返回响应后先关 `call`，流式发送结束后关 `request`。需要在发送之前提交的事务

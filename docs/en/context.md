@@ -1,16 +1,17 @@
-# Execution contexts
+# Execution Contexts
 
-A batch of jobs shares one database pool. Each job borrows a connection. When can shutdown
-close the pool?
+A `canary_framework.Context` represents the lifetime of one execution. An application can associate values with an execution,
+manage borrowed resources, and allow work in progress to finish during shutdown. An HTTP request, the processing of a message,
+or a batch job can each constitute an execution.
 
-`Scope` records which units share the pool. Entering `Context(worker)` tells the engine that
-one job is using the worker. Even when shutdown has started, the job can commit or roll back
-and return its connection before the pool runs its `@stop` hook. This works with the core alone.
+`Scope` and `Context` manage state with different lifetimes. For example, several jobs can share a connection pool.
+The scope holds the pool unit, and each job's execution context returns the connection borrowed by that job.
+Creating a context does not instantiate a new set of units.
 
-## Watch a shutdown
+## Associating an Execution with a Unit
 
-A context manager prints when the job returns its connection. The child uses a temporary
-label and the parent keeps its own. Watch the order of the last two lines.
+Entering `Context(worker)` registers an execution on `worker`. A unit must be ready and accepting work for a new execution to enter.
+In the following example, `Worker` depends on `Pool`. The context manager's `finally` clause represents returning a connection.
 
 <!-- verify -->
 ```python title="context.py"
@@ -66,12 +67,15 @@ returned
 pool closed
 ```
 
-A separate task starts shutdown. The job leaves its context before awaiting that task.
-Calling `await worker.stop()` directly inside the job would make the job wait for itself,
-so the engine raises `LifecycleError`. Awaiting a separate shutdown task inside the job
-can also deadlock. Join that task outside the execution.
+A separate task initiates shutdown with `worker.stop()`. The result `stopped? False` indicates that shutdown is waiting for a registered execution.
+When `job` exits, the connection is returned before the pool can close. The declared dependency order extends this guarantee to shared resources.
 
-## Choose a lifetime
+!!! warning "Waiting for shutdown within a context"
+    Awaiting `worker.stop()` from within `Context(worker)` would require the current task to wait for its own exit.
+    Canary raises a `LifecycleError`. Scheduling shutdown in another task and awaiting it inside the original context can still deadlock.
+    Wait for shutdown after leaving the context.
+
+## Value Bindings and Resource Management
 
 | Need | Expression | Lifetime |
 |---|---|---|
@@ -90,7 +94,7 @@ create no boundary. Only a running unit accepting new work can be entered. Admis
 one use on the entry unit. Existing dependency edges protect its pool. Tests can combine
 `running(Worker)` with `Context(worker)` in the same way.
 
-## Concurrency and failure
+## Concurrency and Failure
 
 - Only the entering task can bind values, acquire resources or exit. Child tasks and
   `asyncio.to_thread` can read inherited bindings. Reading never extends the lifetime.
@@ -103,7 +107,61 @@ one use on the entry unit. Existing dependency edges protect its pool. Tests can
   errors become notes on that exception. If a commit fails after successful work, the
   remaining managers and the caller see the commit failure.
 
-### Cancellation during release
+### Child Contexts and Task Ownership {#children}
+
+An `asyncio` task inherits a copy of the current context variables and can retrieve the parent context through `Context.current()`.
+Only the task that entered the context can change its bindings. Concurrent operations that need their own bindings can enter child contexts in their respective tasks.
+
+<!-- verify -->
+```python title="children.py"
+import asyncio
+
+from canary_framework import Context, Key, LifecycleError
+
+region = Key[str]()
+
+
+async def prepare(job, name):
+    parent = Context.current()
+    assert parent is job
+    error = None
+    try:
+        parent.bind(region, name)
+    except LifecycleError as exc:
+        error = type(exc).__name__
+    async with job.child() as local:
+        local.bind(region, name)
+        await asyncio.sleep(0)
+        return error, local.get(region)
+
+
+async def main():
+    async with Context() as job:
+        job.bind(region, "central")
+        async with asyncio.TaskGroup() as group:
+            north = group.create_task(prepare(job, "north"))
+            south = group.create_task(prepare(job, "south"))
+        print(north.result())
+        print(south.result())
+        print("parent", job.get(region))
+
+
+asyncio.run(main())
+```
+
+```text title="python children.py"
+('LifecycleError', 'north')
+('LifecycleError', 'south')
+parent central
+```
+
+Both attempts to update the parent raise a `LifecycleError`. After entering `job.child()`, each task can bind its own value to the same key.
+The value of `region` in the parent remains `"central"`.
+
+`TaskGroup` waits for tasks and propagates errors. `Context` waits for child contexts that have already entered to release resources.
+Scheduling can delay entry into a child context after task creation. Placing the task group inside the parent context keeps the parent active during that interval.
+
+### Cancellation During Release
 
 Managers enter and exit in the owning task. For example, a `ContextVar` token must be reset
 in the original context. If cancellation interrupts `__aexit__`, Canary annotates the exception
@@ -176,7 +234,7 @@ pool closed
 A failed return surfaces through `work.result()`. Set a driver timeout and discard a broken
 connection. Task-affine drivers need their own cancellation and failure handling.
 
-## Web lifetimes
+## Execution Contexts in Web Applications
 
 `App` registers the entire HTTP request or WebSocket connection. HTTP handling enters
 `request`, then `call`. The call ends before sending the response. The request ends after
@@ -186,7 +244,7 @@ such as the request ID. Both WebSocket lifetimes cover the message loop.
 
 See [request injection](extensions/injection.md) and [observability](extensions/observability.md).
 
-## Execution budgets
+## Execution Budgets
 
 `budget` is a finite, non-negative duration in seconds starting on entry. An independent root
 is unbounded by default. A child inherits its parent's deadline and can only shorten it.

@@ -9,8 +9,9 @@
       </div>
       <nav aria-labelledby="cf-guides-title">
         <strong id="cf-guides-title">{{ '文档' if zh else 'Documentation' }}</strong>
+        <a href="{{ link('overview/') }}">{{ '框架概述' if zh else 'Overview' }}</a>
         <a href="{{ link('quickstart/') }}">{{ '快速开始' if zh else 'Quick start' }}</a>
-        <a href="{{ link('dependency-injection/') }}">{{ '依赖声明' if zh else 'Dependencies' }}</a>
+        <a href="{{ link('dependency-injection/') }}">{{ '依赖注入' if zh else 'Dependency injection' }}</a>
         <a href="{{ link('lifecycle/') }}">{{ '生命周期' if zh else 'Lifecycle' }}</a>
         <a href="{{ link('api-reference/') }}">{{ 'API 参考' if zh else 'API reference' }}</a>
       </nav>
