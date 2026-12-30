@@ -123,7 +123,7 @@ that block the same event loop cannot overlap their waits. Read about
 | `web/client.py` | [HTTP client](extensions/client.md) and outbound propagation | `core`, `web` | httpx |
 | `web/asgi/` | `Application`, `connection_context` and `dispatch` | `core` | none |
 | `web/asgi/app/` | Application units, endpoint table and request handling | `core`, `web`, `web.asgi` | pydantic, python-multipart for multipart uploads |
-| `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn, wsproto |
+| `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn, h11, wsproto |
 
 `web/asgi` is split along the two sides of the protocol. `app` is the application side: an
 application unit is itself an ASGI application and can be handed to any ASGI server. `server`

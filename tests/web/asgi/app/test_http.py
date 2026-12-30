@@ -92,6 +92,56 @@ async def test_streamed_response_can_read_request_without_losing_the_first_chunk
     assert data == b"abcdef"
 
 
+async def test_disconnect_after_reading_the_body_still_cancels_a_stream() -> None:
+    messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    messages.put_nowait({"type": "http.request", "body": b"done"})
+    request = Request({"method": "POST"}, messages.get)
+    assert await request.body() == b"done"
+    closed = asyncio.Event()
+
+    async def stream() -> AsyncIterator[bytes]:
+        try:
+            yield b"first"
+            messages.put_nowait({"type": "http.disconnect"})
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async with asyncio.timeout(2):
+        with pytest.raises(ClientDisconnect):
+            await outgoing(Response(stream()), request)
+    assert closed.is_set()
+
+
+async def test_disconnect_watcher_waits_for_the_last_upload_chunk() -> None:
+    reading = asyncio.Event()
+    messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    messages.put_nowait({"type": "http.request", "body": b"first", "more_body": True})
+
+    async def receive() -> dict[str, Any]:
+        if messages.empty():
+            reading.set()
+        return await messages.get()
+
+    request = Request({"method": "POST"}, receive)
+    received = []
+
+    async def echo() -> AsyncIterator[bytes]:
+        async for chunk in request.stream():
+            received.append(chunk)
+            yield chunk
+        await asyncio.Event().wait()
+
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(outgoing(Response(echo()), request))
+        await reading.wait()
+        messages.put_nowait({"type": "http.request", "body": b"last"})
+        messages.put_nowait({"type": "http.disconnect"})
+        with pytest.raises(ClientDisconnect):
+            await task
+    assert received == [b"first", b"last"]
+
+
 async def test_urlencoded_repeated_blank_and_unicode() -> None:
     request = incoming(b"k=first&k=&", b"k=%E7%8C%AB&a=b+c")
     form = await request.form()
@@ -228,6 +278,64 @@ async def test_headers_and_cookies() -> None:
         response.set_cookie("a", samesite="bad")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="header"):
         await outgoing(Response(headers={"x": "one\r\nY: two"}))
+
+
+@pytest.mark.parametrize("failed", ["http.response.start", "http.response.body"])
+async def test_short_response_reports_disconnect_on_either_send(failed: str) -> None:
+    async def broken(message: Any) -> None:
+        if message["type"] == failed:
+            raise BrokenPipeError
+
+    with pytest.raises(ClientDisconnect) as failure:
+        await Response(b"ok").send(broken)
+    assert isinstance(failure.value.__cause__, BrokenPipeError)
+
+
+async def test_response_headers_are_local_to_each_send() -> None:
+    response = Response("猫")
+
+    async def middleware(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            message["headers"].append((b"x-local", b"once"))
+
+    await response.send(middleware)
+    headers, body = await outgoing(response, incoming(method="HEAD"))
+    assert body == b""
+    assert headers == {"content-type": "text/plain; charset=utf-8", "content-length": "3"}
+    assert "content-length" not in response.headers
+    response.headers["content-type"] = "text/custom"
+    response.headers.add("Content-Length", "99")
+    response.headers.add("content-length", "100")
+    original = response.headers.copy()
+    headers, body = await outgoing(response)
+    assert body == "猫".encode()
+    assert headers["content-type"] == "text/custom"
+    assert headers.getlist("content-length") == ["3"]
+    assert (
+        response.headers.getlist("content-length")
+        == original.getlist("content-length")
+        == ["99", "100"]
+    )
+    response.headers = Headers({"x-only": "replacement"})
+    assert (await outgoing(response))[0] == {"x-only": "replacement", "content-length": "3"}
+
+
+async def test_custom_media_and_header_names_are_still_validated() -> None:
+    with pytest.raises(ValueError, match="header"):
+        await outgoing(Response(media_type="text/plain\r\nX-Invalid: value"))
+    with pytest.raises(ValueError, match="header"):
+        await outgoing(Response(headers={"bad name": "value"}))
+    response = Response.json({})
+    response.headers.add("content-type", "bad\x00value")
+    with pytest.raises(ValueError, match="header"):
+        await outgoing(response)
+
+
+@pytest.mark.parametrize("status", [103, 204, 304])
+async def test_no_content_never_adds_a_length_or_sends_a_body(status: int) -> None:
+    headers, body = await outgoing(Response(b"ignored", status=status))
+    assert "content-length" not in headers
+    assert body == b""
 
 
 async def test_file_download_and_head(tmp_path: Path) -> None:

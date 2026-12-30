@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
 from canary_framework.web.asgi.app.binding import Endpoint
 from canary_framework.web.asgi.app.middleware import USES, Chain, layers_of
-from canary_framework.web.asgi.app.routes import ROUTES, Route, marked
+from canary_framework.web.asgi.app.routes import ROUTES, WEBSOCKET, Route, marked
 
 #: 一个路径下的接口：HTTP 方法 -> （接口，按位置排列的路径参数名，拦截链）。
 type _Methods = dict[str, tuple[Endpoint, tuple[str, ...], Chain]]
@@ -122,10 +122,11 @@ class Table:
     :ivar endpoints: 全部接口，按加入的顺序。
     """
 
-    __slots__ = ("_dynamic", "_static", "endpoints")
+    __slots__ = ("_dynamic", "_static", "direct", "endpoints")
 
     def __init__(self) -> None:
         self.endpoints: list[Endpoint] = []
+        self.direct: dict[tuple[str, str], Endpoint] = {}
         self._static: dict[str, _Methods] = {}
         self._dynamic = _Node()
 
@@ -154,6 +155,9 @@ class Table:
                 f"{route.method} {path} is answered twice: by {taken} and by {endpoint.name}"
             )
         methods[route.method] = (endpoint, names, chain)
+        # 接口与拦截器均不需要请求对象时，可以等到流式发送或错误处理时再创建。
+        if not chain and not endpoint.params and endpoint._awaits and route.method != WEBSOCKET:
+            self.direct[path, route.method] = endpoint
         self.endpoints.append(endpoint)
         return endpoint
 

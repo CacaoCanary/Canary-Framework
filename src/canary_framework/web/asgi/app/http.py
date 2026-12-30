@@ -41,6 +41,11 @@ type _SameSite = Literal["lax", "strict", "none"] | None
 _JSON = "application/json"
 _TEXT = "text/plain; charset=utf-8"
 _BYTES = "application/octet-stream"
+_CONTENT_TYPES = {
+    media: (b"content-type", media.encode("ascii")) for media in (_JSON, _TEXT, _BYTES)
+}
+_FIELD_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9a-z-]+")
+_INVALID_VALUE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _FORM_LIMIT = 16 * 1024 * 1024
 
 
@@ -52,13 +57,14 @@ class Headers(MutableMapping[str, str]):
 
     def __init__(self, fields: _Fields | None = None) -> None:
         self._values: dict[str, list[str]] = {}
+        if fields is None:
+            return
         if isinstance(fields, Headers):
             fields = fields.multi_items()
         elif isinstance(fields, Mapping):
             fields = fields.items()
-        if fields is not None:
-            for name, value in fields:
-                self.add(name, value)
+        for name, value in fields:
+            self.add(name, value)
 
     def __getitem__(self, key: str) -> str:
         key = key.lower()
@@ -96,14 +102,23 @@ class Headers(MutableMapping[str, str]):
     def copy(self) -> Headers:
         return Headers(self)
 
-    def _raw(self) -> list[tuple[bytes, bytes]]:
+    def _raw(self, length: int | None = None) -> list[tuple[bytes, bytes]]:
+        """Encode once, replacing Content-Length on the wire only."""
         fields = []
-        for name, value in self.multi_items():
-            if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9a-z-]+", name) or re.search(
-                r"[\x00-\x08\x0a-\x1f\x7f]", value
-            ):
+        for name, values in self._values.items():
+            if length is not None and name == "content-length":
+                fields.append((b"content-length", str(length).encode("ascii")))
+                length = None
+                continue
+            if not _FIELD_NAME.fullmatch(name):
                 raise ValueError(f"Invalid response header {name!r}")
-            fields.append((name.encode("ascii"), value.encode("latin-1")))
+            key = name.encode("ascii")
+            for value in values:
+                if _INVALID_VALUE.search(value):
+                    raise ValueError(f"Invalid response header {name!r}")
+                fields.append((key, value.encode("latin-1")))
+        if length is not None:
+            fields.append((b"content-length", str(length).encode("ascii")))
         return fields
 
 
@@ -208,7 +223,16 @@ class Connection:
 class Request(Connection):
     """One HTTP request with a one-shot stream and optional body or form cache."""
 
-    __slots__ = ("_body", "_drained", "_form", "_prefetch", "_receive", "_started", "max_body_size")
+    __slots__ = (
+        "_body",
+        "_drained",
+        "_form",
+        "_prefetch",
+        "_receive",
+        "_started",
+        "_waiter",
+        "max_body_size",
+    )
 
     def __init__(
         self,
@@ -226,7 +250,8 @@ class Request(Connection):
         self._started = False
         self._form: FormData | None = None
         self._prefetch: asyncio.Future[_Message] | None = None
-        self._drained = asyncio.Event()
+        self._drained = False
+        self._waiter: asyncio.Event | None = None
 
     @property
     def method(self) -> str:
@@ -254,7 +279,9 @@ class Request(Connection):
                 raise HTTPError(413)
             last = not message.get("more_body", False)
             if last:
-                self._drained.set()
+                self._drained = True
+                if self._waiter is not None:
+                    self._waiter.set()
             if chunk:
                 yield chunk
             if last:
@@ -302,8 +329,10 @@ class Request(Connection):
             if message["type"] == "http.disconnect":
                 return
             if not message.get("more_body", False):
-                self._drained.set()
-        await self._drained.wait()
+                self._drained = True
+        if not self._drained:
+            self._waiter = asyncio.Event()
+            await self._waiter.wait()
         await self._receive()  # 最后一块之后，ASGI 下一条消息是 http.disconnect
 
     async def respond(self, response: Response, send: _Send) -> None:
@@ -336,7 +365,7 @@ async def _close_stream(stream: object) -> None:
 class Response:
     """An HTTP response with bytes, text or an async iterator of chunks."""
 
-    __slots__ = ("body", "headers", "status")
+    __slots__ = ("_headers", "_media_type", "body", "status")
 
     def __init__(
         self,
@@ -347,13 +376,36 @@ class Response:
         media_type: str | None = None,
     ) -> None:
         self.status = status
-        self.headers = Headers(headers)
         if media_type is None:
             media_type = _TEXT if isinstance(body, str) else _BYTES
-        self.headers.setdefault("content-type", media_type)
+        self._media_type = media_type
+        self._headers: Headers | None = None
+        if headers is not None:
+            self._headers = Headers(headers)
+            self._headers.setdefault("content-type", media_type)
         self.body: bytes | AsyncIterator[bytes | str] = (
             body.encode() if isinstance(body, str) else body
         )
+
+    @property
+    def headers(self) -> Headers:
+        """Materialize mutable headers only when needed by the caller."""
+        if self._headers is None:
+            self._headers = Headers()
+            self._headers["content-type"] = self._media_type
+        return self._headers
+
+    @headers.setter
+    def headers(self, value: Headers) -> None:
+        self._headers = value
+
+    def _raw_headers(self, length: int | None) -> list[tuple[bytes, bytes]]:
+        # 只共享框架已编码的不可变字段。自定义媒体类型和修改过的头仍要逐项校验。
+        if self._headers is None and (field := _CONTENT_TYPES.get(self._media_type)) is not None:
+            if length is None:
+                return [field]
+            return [field, (b"content-length", str(length).encode("ascii"))]
+        return self.headers._raw(length)
 
     @classmethod
     def json(cls, data: Any, *, status: int = 200, headers: _Fields | None = None) -> Response:
@@ -400,35 +452,41 @@ class Response:
 
     async def send(self, send: _Send, *, head: bool = False) -> None:
         """Send the response and close the body even on failure or cancellation."""
+        body = self.body
+        empty = self.status in (204, 304) or 100 <= self.status < 200
+        if isinstance(body, bytes):
+            headers = self._raw_headers(None if empty else len(body))
+            try:
+                await send(
+                    {"type": "http.response.start", "status": self.status, "headers": headers}
+                )
+                await send({"type": "http.response.body", "body": b"" if head or empty else body})
+            except OSError as exc:
+                raise ClientDisconnect from exc
+            return
 
+        # 只翻译发送端的 OSError，流生产者自己的读写错误应原样上抛。
         async def emit(message: _Message) -> None:
             try:
                 await send(message)
             except OSError as exc:
                 raise ClientDisconnect from exc
 
-        body = self.body
         try:
-            empty = self.status in (204, 304) or 100 <= self.status < 200
-            headers = self.headers
-            if isinstance(body, bytes) and not empty:
-                headers = headers.copy()
-                headers["content-length"] = str(len(body))
             await emit(
-                {"type": "http.response.start", "status": self.status, "headers": headers._raw()}
+                {
+                    "type": "http.response.start",
+                    "status": self.status,
+                    "headers": self._raw_headers(None),
+                }
             )
-            if head or empty:
-                await emit({"type": "http.response.body", "body": b""})
-            elif isinstance(body, bytes):
-                await emit({"type": "http.response.body", "body": body})
-            else:
+            if not head and not empty:
                 async for chunk in body:
                     data = chunk.encode() if isinstance(chunk, str) else chunk
                     await emit({"type": "http.response.body", "body": data, "more_body": True})
-                await emit({"type": "http.response.body", "body": b""})
+            await emit({"type": "http.response.body", "body": b""})
         finally:
-            if not isinstance(body, bytes):
-                await _close_stream(body)
+            await _close_stream(body)
 
 
 class FileResponse(Response):

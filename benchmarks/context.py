@@ -6,6 +6,7 @@
     PYTHONPATH=src python benchmarks/context.py --lifecycle
     PYTHONPATH=src python benchmarks/context.py --runtime
     PYTHONPATH=src python benchmarks/context.py --client
+    PYTHONPATH=src python benchmarks/context.py --web --profile
     PYTHONPATH=../baseline/src python benchmarks/context.py --web
 
 每项预热一轮，取五轮中位数。建图和 init 在计时之外。只有 cycle 项计入启动和关闭。
@@ -13,6 +14,8 @@
 
 import argparse
 import asyncio
+import cProfile
+import pstats
 import statistics
 from collections.abc import Awaitable, Callable
 from time import perf_counter
@@ -23,14 +26,36 @@ from canary_framework import Canary, dep
 type Work = Callable[[], Awaitable[None]]
 
 
-async def measure(label: str, run: Work, count: int = 15_000) -> None:
-    samples = []
-    for _ in range(6):
-        started = perf_counter()
+async def compare(cases: dict[str, Work], count: int, profile: bool = False) -> None:
+    """Alternate order between rounds. Never use instrumented times as benchmarks."""
+    for run in cases.values():
         for _ in range(count):
             await run()
-        samples.append((perf_counter() - started) * 1_000_000 / count)
-    print(f"{label:28s} {statistics.median(samples[1:]):6.2f} µs", flush=True)
+    if profile:
+        for label, run in cases.items():
+            print(f"\n{label} ({count} iterations)")
+            with cProfile.Profile() as profiler:
+                for _ in range(count):
+                    await run()
+            stats = pstats.Stats(profiler).strip_dirs()
+            stats.sort_stats("cumulative").print_stats(20)
+            stats.sort_stats("time").print_stats(12)
+        return
+
+    samples: dict[str, list[float]] = {label: [] for label in cases}
+    for index in range(5):
+        for label in reversed(cases) if index % 2 else cases:
+            run = cases[label]
+            started = perf_counter()
+            for _ in range(count):
+                await run()
+            samples[label].append((perf_counter() - started) * 1_000_000 / count)
+    for label, values in samples.items():
+        print(f"{label:28s} {statistics.median(values):6.2f} µs", flush=True)
+
+
+async def measure(label: str, run: Work, count: int = 15_000) -> None:
+    await compare({label: run}, count)
 
 
 def chain(size: int) -> Canary:
@@ -92,12 +117,22 @@ async def runtime() -> None:
     assert entry.done()
 
 
-async def web() -> None:
+async def web(profile: bool = False) -> None:
     from canary_framework.web.asgi import Application
     from canary_framework.web.asgi.app import App, Inject, Monitor, Response, get
 
     async def number() -> int:
         return 7
+
+    async def native(scope: Any, receive: Any, send: Any) -> None:
+        assert scope["method"] == "GET" and scope["path"] == "/"
+        body = b"hello"
+        headers = [
+            (b"content-type", b"application/octet-stream"),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
 
     class Service(App):
         @get("/")
@@ -116,6 +151,8 @@ async def web() -> None:
     async def send(message: Any) -> None:
         if message["type"] == "http.response.start":
             assert message["status"] == 200
+        else:
+            assert message["body"] == b"hello"
 
     def request(app: Application, path: str = "/") -> Work:
         base = {
@@ -131,12 +168,19 @@ async def web() -> None:
         return execute
 
     async with Service() as app, Monitor() as monitor:
-        await measure("plain", request(app))
-        await measure("two inputs, one provider", request(app, "/dep"))
-        await measure("external Monitor", request(monitor.wrap(app)))
+        await compare(
+            {
+                "native ASGI": request(native),
+                "plain": request(app),
+                "two inputs, one provider": request(app, "/dep"),
+                "external Monitor": request(monitor.wrap(app)),
+            },
+            15_000,
+            profile,
+        )
 
 
-async def outbound() -> None:
+async def outbound(profile: bool = False) -> None:
     """Compare native requests with managed requests using the same in-memory peer."""
     import httpx
 
@@ -170,14 +214,13 @@ async def outbound() -> None:
             await downstream.http.get("/")
 
         async with Context(api):
-            await measure("HTTPX", raw, count=3000)
-            await measure("Client", managed, count=3000)
+            await compare({"HTTPX": raw, "Client": managed}, 3000, profile)
         async with Context(downstream, budget=300) as job:
             job.bind(REQUEST_ID, "id")
             check = await downstream.http.get("/")
             assert check.request.headers["X-Request-ID"] == "id"
             assert 0 < int(check.request.headers["X-Canary-Budget-Ms"]) <= 300_000
-            await measure("Client / ID + budget", forward, count=3000)
+            await compare({"Client / ID + budget": forward}, 3000, profile)
 
 
 async def main() -> None:
@@ -189,7 +232,12 @@ async def main() -> None:
     group.add_argument(
         "--runtime", action="store_true", help="measure managed work and child budgets"
     )
+    parser.add_argument(
+        "--profile", action="store_true", help="profile --web or --client with cProfile"
+    )
     args = parser.parse_args()
+    if args.profile and not (args.web or args.client):
+        parser.error("--profile requires --web or --client")
     if args.lifecycle:
         for size, count in ((1, 3000), (100, 50), (1000, 5)):
             await cycles(chain(size), f"cycle / {size} units", count)
@@ -198,12 +246,12 @@ async def main() -> None:
         await runtime()
         return
     if args.client:
-        await outbound()
+        await outbound(args.profile)
         return
     if not args.web:
         for size in (1, 100, 1000):
             await admission(size)
-    await web()
+    await web(args.profile)
 
 
 if __name__ == "__main__":

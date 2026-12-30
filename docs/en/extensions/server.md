@@ -233,6 +233,25 @@ class Gateway(Server, timeout_graceful_shutdown=10, proxy_headers=True):
     api = dep(LibraryApi)
 ```
 
+### HTTP/1.1 keep-alive
+
+When `http` is omitted and uvicorn selects h11, Canary combines adjacent writes of the
+headers and first body chunk up to a total of 16 KiB. If the chunk takes longer, the
+headers go out on the next event loop turn. WebSocket upgrades use the original transport.
+Set `http="h11"` explicitly to use uvicorn's stock implementation.
+
+Each idle connection reuses its own timer. Incoming data invalidates the old deadline.
+When both sides finish and there is no queued input, a new idle period starts. Uvicorn
+handles pipelining, incomplete uploads and closing connections. `timeout_keep_alive`
+controls the idle time between requests. `App` owns the execution budget during a request.
+
+When the only root application uses the original `App` entry point with lifespan off,
+`App` registers the connection directly. The server still provides an outer context
+for third-party applications and subclasses overriding `__call__`. Both paths keep
+separate cleanup boundaries for the handler, the response and application shutdown.
+
+### Shutdown and protocol options
+
 `timeout_graceful_shutdown` is worth setting. Without it `@stop` waits until every request in
 flight has finished: one long-lived connection that never ends holds the shutdown, the
 database and the other dependencies behind it are not reclaimed, and the process ends up

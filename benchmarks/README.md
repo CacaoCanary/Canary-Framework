@@ -1,34 +1,257 @@
 # Context、Client 与 Runtime 性能基线
 
-本次比较 `d22fe63` 和 `2290463` 的源码。前者已经有 Context，后者增加执行预算、Client 和持续任务。
-两边运行同一份脚本，复用同一套依赖。Client 和持续任务只在新版存在，因此分别对照原生 HTTPX 和普通单元。
-功能正确性由测试套件验证，耗时只作本机趋势参考。
+## HTTP 吞吐目标与生命周期验收
 
-## 复测
+默认 `Server → App → Router` 的短 JSON 响应吞吐要超过同机裸 ASGI 的 **90%**。
+用六轮 Canary 每秒请求数的中位数除以六轮裸 ASGI 的中位数。还要单独检查资源归还、
+异常回滚、断连和停机，吞吐达标不能替代这些检查。
 
-在仓库根目录运行。Linux 上可以在 Python 命令前加 `taskset -c 4` 将微基准限制在一个逻辑核。
-基线目录只需要 `src`，测试脚本始终使用当前工作区的版本。
+### 复测当前版本
+
+在 Linux 仓库根目录运行。选择三个不同物理核，下面的服务端固定在逻辑核 4，
+压测端使用核 8 和 12。使用仅含项目开发依赖的环境，避免 Uvicorn 自动选用 httptools。
 
 ```bash
 uv sync --extra dev --python 3.12
-baseline=$(mktemp -d)
-git archive d22fe63 src | tar -x -C "$baseline"
+PYTHONHASHSEED=0 PYTHONPATH=src taskset -c 8,12 .venv/bin/python benchmarks/web.py \
+    --check-throughput 4 --connections 32 --processes 2 --seconds 5 --routes 500
+.venv/bin/python -m pytest -q tests/web
+```
+
+命令对三种常驻服务轮流施压，每种排列各一次。每段先预热 0.75 秒，再测 5 秒。
+压测前核对完整的 JSON 响应，计时期间按 Content-Length 读取响应、逐个检查状态码。
+默认 Canary 吞吐占比不超过 90% 时，基准命令返回非零退出码。这项检查适合固定环境手动复测。
+
+- `native` 用 Uvicorn 原生 h11 服务一个手写 ASGI 函数，只处理 `GET /api/ping`。
+- `canary-h11` 用同一版 Uvicorn 原生 h11 服务完整的 Canary 应用，显式指定 `http="h11"`。
+- `canary` 用 Canary 默认服务器服务同一个应用，包含下述写入和计时优化。
+
+三者逐次序列化 `{"ok":true}`。两种 Canary 配置都注册了额外 500 条动态路由。
+只测本机明文 HTTP/1.1、32 条非流水线长连接。TLS、跨机网络、入参校验、依赖注入、
+流式响应和多跳服务调用需要各自的负载测试。
+
+### 两轮优化之间的变化
+
+2026-12-29，Linux，AMD Ryzen 7 6800H，CPython 3.12.12，asyncio，Uvicorn 0.54.0，
+h11 0.16.0。下表用上轮结束时保存的工作区源码代替 `canary-h11`，与本轮源码、裸 ASGI 同场轮测。
+上轮已经包含响应头优化，尚未单独提交，与更早的 `f63048e` 有区别。
+各列分别取六轮中位数。CPU 时间由服务端用户态与内核态的耗时增量除以请求数得到。
+
+| 服务 | 请求/秒 | 裸 ASGI 占比 | P50 ms | P99 ms | CPU µs/次 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 裸 ASGI | 12,031.7 | 100.0% | 2.652 | 2.965 | 77.22 |
+| Canary 上轮 | 9,563.6 | 79.5% | 3.350 | 3.693 | 97.88 |
+| Canary 本轮 | 11,805.0 | 98.1% | 2.657 | 3.041 | 80.48 |
+
+吞吐比上轮提高 23.4%，每次请求的服务端 CPU 时间减少 17.8%，P99 降低 17.7%。
+本轮 P99 仍比裸 ASGI 多 0.076 ms。下面保留每段的请求数/秒，A、B、C 分别代表裸 ASGI、上轮和本轮。
+
+| 顺序 | 裸 ASGI | Canary 上轮 | Canary 本轮 | 本轮 / 裸 ASGI |
+| --- | ---: | ---: | ---: | ---: |
+| ABC | 12,144.2 | 9,671.8 | 11,885.0 | 97.9% |
+| BCA | 12,145.8 | 9,709.2 | 11,576.6 | 95.3% |
+| CAB | 11,558.4 | 9,408.6 | 11,284.8 | 97.6% |
+| CBA | 11,618.0 | 9,390.0 | 11,725.0 | 100.9% |
+| ACB | 11,919.2 | 9,684.2 | 12,013.8 | 100.8% |
+| BAC | 12,294.8 | 9,455.4 | 12,079.2 | 98.2% |
+
+### 单独看服务器的影响
+
+重新启动服务，用同一版 Canary 对比两种协议配置，保持其他参数不变。每组独立计算基线。
+
+| 六轮中位数 | 裸 ASGI 请求/秒 | Canary 原生 h11 | Canary 默认 | 原生 h11 / 裸 ASGI | 默认 / 裸 ASGI |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 协议对照 | 12,327.5 | 10,682.6 | 11,216.8 | 86.7% | 91.0% |
+| 用上方命令独立复测 | 12,305.5 | 10,543.8 | 11,902.2 | 85.7% | 96.7% |
+
+协议对照中，默认配置比显式选择原生 h11 提高 5.0%。六次单轮占比为 90.8%、93.4%、90.2%、
+88.8%、91.4%、91.3%。独立复测时依次为 96.1%、94.6%、97.9%、96.1%、96.9%、96.5%。
+这次复测的 P99 中位数为裸 ASGI 3.01 ms、显式 h11 3.64 ms、默认 Canary 3.11 ms。
+三组六轮中位数均达到目标，18 轮有 17 轮超过 90%，单轮仍可能低于目标。
+仅把应用交给外部 Uvicorn 时，不会获得 Canary 服务器的写入与计时优化。
+
+### 哪些工作可以省
+
+1. 唯一根应用使用原生 `App` 入口且关闭 lifespan 时，由 `App` 登记连接。
+   第三方应用、覆盖入口的子类以及多应用分发保留服务器的外层上下文。
+2. 在装配阶段找出无参数、无拦截器的异步 HTTP 接口，按路径与方法直接查找。
+   按需创建 `Request`，保留响应校验、序列化和路由标记。每次执行仍分别进入 `request` 和 `call`。
+   发送前释放 `call`，流式结束或断连后释放 `request`，失败时先回滚再为错误处理器新建两层上下文。
+3. 默认选中 h11 时，相邻的响应头和首块合计不超过 16 KiB 就合并写入。
+   首块未就绪时最迟在下一轮事件循环发出响应头，后续块直接写入。
+4. 仅当收发都已完成、读端未暂停且没有排队数据时，复用空闲计时器并跳过空缓冲区解析。
+   新数据立即使旧截止时间失效。流水线请求和未读完的上传交给 Uvicorn 原有状态机，
+   WebSocket 升级和断连时取消计时并交还原始传输。
+
+## HTTP 热路径剖析（上轮）
+
+2026-12-29 以 `f63048e` 为改动前版本。用本次脚本测两份源码，额外测裸 ASGI 和原生 HTTPX。
+前者给出手写单个响应的成本下限，后者衡量同一次出站调用交给 Client 管理要多付多少成本。
+最接近一次服务间调用的是下面的单连接 TCP 往返。另用独立压测进程测并发吞吐。
+
+### 热点与改动
+
+普通 GET 每次返回 `Response(b"hello")`。用 cProfile 分别记录 15,000 次请求，计时另跑。
+
+| 每次请求 | 改动前 | 改动后 |
+| --- | ---: | ---: |
+| Python 与内建函数调用合计 | 141 | 88 |
+| `Response.send` 占剖析总时间（含子调用） | 30.9% | 12.9% |
+| `Context` 进入和退出次数 | 3 对 | 3 对 |
+
+原来即使只发五个字节，也要建两份 Headers，走两次字段名校验和两次字段值校验。
+现在只预编码框架内置的三种 Content-Type。每次发送都新建 ASGI 头列表，按本次响应体计算长度。
+用户或中间件访问头时才创建可修改的 Headers。自定义字段仍要校验，重复字段保留，发送不改写原对象。
+
+另外两处优化是推迟创建流式断连监听所需的 Event，以及让空拦截链和无参数异步接口跳过空调用。
+优化后，连接、请求和调用三个 Context 的进入与退出合计约占剖析总时间的 34%。
+保留三者可以在处理异常前完成回滚，在流式响应期间保留请求资源，在停机时等待整个连接结束。
+剖析器会放大短函数开销，各项占比仅用于定位热点。
+
+### 无网络开销
+
+CPython 3.12.12、AMD Ryzen 7 6800H、Linux，绑定逻辑核 4，`PYTHONHASHSEED=0`。
+每项预热一轮，接着五轮交替顺序取中位数，再取三次运行的中位数。改动前后按 A B B A A B 顺序测量。
+下表单位为 µs/次，括号内给出三次运行的范围。裸 ASGI 与框架发送相同的状态、响应头和字节。
+
+| 入站（每轮 15,000 次） | 改动前 | 改动后 | 耗时变化 |
+| --- | ---: | ---: | ---: |
+| 裸 ASGI | 0.62 (0.61–0.63) | 0.62 (0.61–0.67) | 0.0% |
+| 普通响应 | 13.50 (12.49–13.72) | 7.00 (6.89–7.41) | -48.1% |
+| 两个参数共享一次注入 | 17.42 (16.41–17.50) | 10.11 (10.08–11.17) | -42.0% |
+| 普通响应加外层 Monitor | 22.04 (20.59–23.26) | 13.42 (13.20–14.18) | -39.1% |
+
+出站实现没有改动。HTTPX 0.28.1 使用 MockTransport，不计真实连接和握手。默认 Client
+每次比 HTTPX 多 7 次调用。显式开启同源传播后还要检查目标、取请求标识、计算预算、收紧超时并写入请求头。
+
+| 出站（每轮 3,000 次） | 耗时 µs | 相对原生 HTTPX |
+| --- | ---: | ---: |
+| HTTPX | 75.16 (73.91–79.72) | — |
+| Client | 76.69 (75.75–81.00) | +1.53 µs |
+| Client 传播标识与预算 | 86.91 (85.38–87.86) | +11.75 µs |
+
+### TCP 回环
+
+两端都是本机进程，限定在逻辑核 4、8、12，共用 Uvicorn 0.54.0、asyncio 和 h11 0.16.0。
+原生侧只处理 GET /api/ping，使用 pydantic-core 动态序列化相同的 JSON。Canary 侧有 Server、App、
+Router 和 500 条额外路由。body 是带嵌套校验的 POST，只对比两个 Canary 版本。
+
+- 并发用两个独立压测进程维护 32 个长连接，预热 1 秒，每场景 4 秒，检查每次响应状态。
+- 单连接用 HTTPX 串行发 ping。三种调用方式各自复用连接，按正反顺序各跑 1.5 秒，每段先预热 50 次。每次检查状态和完整响应体。传播场景只测发送方添加标识和预算，接收方保持默认配置。
+- 三轮顺序为原生、改动前、改动后，然后轮换起点。每格为三轮各项读数的中位数，依次为请求数/秒、P50 毫秒、P99 毫秒。这里的 P99 是每轮 P99 的中位数。
+
+| 场景 | 裸 ASGI 服务 | Canary 改动前 | Canary 改动后 |
+| --- | ---: | ---: | ---: |
+| 32 连接 ping | 11,914 / 2.585 / 3.631 | 9,030 / 3.498 / 4.377 | 9,400 / 3.261 / 5.092 |
+| 32 连接 body | — | 6,889 / 4.508 / 5.981 | 7,103 / 4.344 / 6.243 |
+| 单连接 HTTPX | 1,346 / 0.710 / 1.062 | 1,210 / 0.768 / 1.376 | 1,261 / 0.747 / 1.225 |
+| 单连接 Client | 1,314 / 0.726 / 1.243 | 1,205 / 0.781 / 1.235 | 1,253 / 0.748 / 1.332 |
+| 单连接 Client 传播标识与预算 | 1,305 / 0.736 / 1.078 | 1,148 / 0.828 / 1.275 | 1,232 / 0.760 / 1.350 |
+
+比较两条完整路径，HTTPX 调裸 ASGI 的 P50 为 0.710 ms，Client 调 Canary 为 0.748 ms，差 38 µs（5.4%）。
+如果只换调用方，固定访问改动后的 Canary，HTTPX 与 Client 的 P50 相差 1 µs，小于轮间波动。
+这不能推断两者 P99 相同。32 连接的 ping 和 body 吞吐分别提高 4.1% 和 3.1%，P99 分别上升 16.3% 和 4.4%。
+
+### 把服务端与压测进程分开
+
+对 Uvicorn 服务进程单独开启 cProfile 后，11,715 次 Canary ping 各有四对 Context 进出。
+第四对来自 Server，它也给直接挂载的第三方 ASGI 应用提供连接上下文。
+在 Uvicorn 的 `run_asgi` 调用范围内，约 69% 的累计时间进入了 Uvicorn 的 `send`，
+包括 h11 编码和套接字写入。这里的分母不包含请求到达时的 h11 解析，也不等于客户端的往返时间。
+
+为减少调度干扰，另外把三个服务进程固定到逻辑核 4，两个压测进程限制在核 8 和 12。
+轮流压测，每次只有一个服务接流量。三种服务的六种排列各用一次。每次 32 个长连接，预热 0.75 秒，
+测 5 秒。读取服务进程的用户态和内核态 CPU 时间增量，除以请求数。下表为六轮中位数。
+
+| ping | 请求/秒 | P50 ms | P99 ms | 服务端 CPU µs/次 |
+| --- | ---: | ---: | ---: | ---: |
+| 裸 ASGI | 11,845 | 2.644 | 3.458 | 78.09 |
+| Canary 改动前 | 8,724 | 3.584 | 4.309 | 107.64 |
+| Canary 改动后 | 9,673 | 3.261 | 4.018 | 96.78 |
+
+分开绑核后，Canary 吞吐提高 10.9%，单请求 CPU 时间降低 10.1%，P99 降低 6.8%。
+优化后的吞吐为裸 ASGI 的 81.7%，每次请求还多用约 18.69 µs 服务端 CPU。
+两种绑核方式下吞吐均有提升，尾延迟变化方向相反，暂时不能认定 P99 已稳定改善。
+这是本机 HTTP/1.1 明文短响应测试，没有跨机网络、TLS、排队重试或多跳调用，不能直接用来估算生产容量。
+
+### 对比历史版本
+
+在仓库根目录运行。下列命令比较 `f63048e` 与当前源码，当前源码包含后续优化。
+每条命令各执行一次，多次测量时按文中顺序轮换版本。Linux 下的核号按机器调整。
+
+```bash
+uv sync --extra dev --python 3.12
 export PYTHONHASHSEED=0
+baseline=$(mktemp -d)
+git archive f63048e src | tar -x -C "$baseline"
 
 for source in "$baseline/src" "$PWD/src"; do
-    PYTHONPATH="$source" .venv/bin/python benchmarks/context.py
-    PYTHONPATH="$source" .venv/bin/python benchmarks/context.py --lifecycle
-    PYTHONPATH="$source" .venv/bin/python benchmarks/web.py --only canary \
+    PYTHONPATH="$source" taskset -c 4 .venv/bin/python benchmarks/context.py --web --profile
+    PYTHONPATH="$source" taskset -c 4 .venv/bin/python benchmarks/context.py --web
+    PYTHONPATH="$source" taskset -c 4,8,12 .venv/bin/python benchmarks/web.py \
+        --only canary --seconds 4 --connections 32 --processes 2 --routes 500 --cases ping body
+    PYTHONPATH="$source" taskset -c 4,8,12 .venv/bin/python benchmarks/web.py \
+        --only canary --seconds 3 --roundtrip
+done
+
+export PYTHONPATH=src
+taskset -c 4 .venv/bin/python benchmarks/context.py --client --profile
+taskset -c 4 .venv/bin/python benchmarks/context.py --client
+taskset -c 4,8,12 .venv/bin/python benchmarks/web.py --only native --seconds 4 --connections 32
+taskset -c 4,8,12 .venv/bin/python benchmarks/web.py --only native --seconds 3 --roundtrip
+```
+
+要分开绑核，可以在一个终端只启动服务，在另一终端运行已有的压测客户端。
+分别设置源码路径，用 `--serve native` 或 `--serve canary` 选择服务。
+剖析时在 `benchmarks/web.py` 前加 `-m cProfile -o server.stats`，用 Ctrl+C 结束，另开一次无剖析的运行测耗时。
+
+```bash
+# 服务端
+PYTHONPATH=src taskset -c 4 .venv/bin/python benchmarks/web.py --serve canary --port 18080 --routes 500
+
+# 压测端（Linux、Python 3.12）
+PYTHONPATH=benchmarks taskset -c 8,12 .venv/bin/python - <<'PY'
+from web import load, scenarios
+
+ping = scenarios(0)["ping"]
+load(18080, *ping, 0.75, 2, 32)
+print(load(18080, *ping, 5, 2, 32))
+PY
+```
+
+## Context、Client 与 Runtime 初始对照
+
+首轮比较 `d22fe63` 和 `2290463` 的源码。前者已经有 Context，后者增加执行预算、Client 和持续任务。
+两边运行同一份脚本，复用同一套依赖。Client 和持续任务只在新版存在，因此分别对照原生 HTTPX 和普通单元。
+功能正确性由测试套件验证，耗时只作本机趋势参考。
+
+### 复测
+
+在仓库根目录运行。Linux 上可以在 Python 命令前加 `taskset -c 4` 将微基准限制在一个逻辑核。
+这里固定两份源码，并使用 `f63048e` 版本的测试脚本复现历史读数。
+
+```bash
+uv sync --extra dev --python 3.12
+snapshot=$(mktemp -d)
+git archive f63048e benchmarks | tar -x -C "$snapshot"
+export PYTHONHASHSEED=0
+
+for version in d22fe63 2290463; do
+    git archive --prefix="$version/" "$version" src | tar -x -C "$snapshot"
+    export PYTHONPATH="$snapshot/$version/src"
+    .venv/bin/python "$snapshot/benchmarks/context.py"
+    .venv/bin/python "$snapshot/benchmarks/context.py" --lifecycle
+    .venv/bin/python "$snapshot/benchmarks/web.py" --only canary \
         --connections 32 --processes 2 --seconds 2 --routes 500
 done
 
-PYTHONPATH=src .venv/bin/python benchmarks/context.py --runtime
-PYTHONPATH=src .venv/bin/python benchmarks/context.py --client
+.venv/bin/python "$snapshot/benchmarks/context.py" --runtime
+.venv/bin/python "$snapshot/benchmarks/context.py" --client
 ```
 
 `benchmarks/comparison.py` 单独固定了旧发布版，用于复现历史框架对比表。当前开发版的性能由上面两份脚本测量。
 
-## 2026-12-29 · 本地测量
+### 2026-12-29 · 本地测量
 
 Linux，AMD Ryzen 7 6800H，CPython 3.12.12，HTTPX 0.28.1，Uvicorn 0.54.0。
 微基准绑定逻辑核 4。每项预热一轮、实测五轮取中位数。每个版本运行三次，汇总三次中位数的中位数。

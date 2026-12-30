@@ -25,14 +25,20 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Changed
 
+- HTTP routes with no arguments or middleware can defer allocating the request. On the
+  default h11 path, Server coalesces short writes and reuses each connection's idle timer.
+  Explicit HTTP protocol choices are preserved.
+  无参数且无中间件的异步接口可按需创建请求对象。默认 h11 路径合并短写入、复用每条连接的
+  空闲计时器。显式选择的 HTTP 协议实现保持原样。
+
 - `await enter(unit, phase)` now returns an `Entry`. Code that tested for `None` or typed the
   result as `None` must update that assumption. `unit.init()` and `unit.start()` still return `None`.
   `await enter(unit, phase)` 现在返回 `Entry`。直接检查 `None` 或将返回类型标注为 `None`
   的调用方需相应调整。`unit.init()` 和 `unit.start()` 仍返回 `None`。
 
-- The `web` extra includes HTTPX. The standalone `app`, `server` and default installs keep
-  their existing dependencies.
-  `web` 安装项新增 HTTPX，单独安装 `app`、`server` 以及默认安装时依赖保持不变。
+- The `web` extra includes HTTPX. The `server` extra directly requires h11 0.16 or later.
+  The standalone `app` and default installs keep their existing dependencies.
+  `web` 安装项新增 HTTPX，`server` 直接声明 h11 0.16 及以上版本。`app` 和默认安装的依赖保持不变。
 
 - HTTP and WebSocket handlers, providers and monitoring now share the core execution
   model. The lifecycle snapshot reports active contexts and draining units.

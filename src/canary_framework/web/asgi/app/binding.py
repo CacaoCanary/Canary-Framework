@@ -198,11 +198,16 @@ class Endpoint:
 
         :raises HTTPError: 422，校验失败。
         """
-        arguments = await self._bind(request)
-        if self._awaits:
-            result = await self.call(**arguments)
+        if not self._awaits:
+            result = await run_sync(self.call, **await self._bind(request))
+        elif self.params:
+            result = await self.call(**await self._bind(request))
         else:
-            result = await run_sync(self.call, **arguments)
+            result = await self.call()
+        return self.response(result)
+
+    def response(self, result: Any) -> Response:
+        """Apply the endpoint's validation and serialization plan."""
         if self._validate_response is not None and not isinstance(result, Response):
             result = self._validate_response(result)
         return respond(result, self.status, self._dump)
@@ -457,7 +462,8 @@ def _dumper(annotation: Any) -> Callable[[Any], bytes]:
         adapter = TypeAdapter(annotation)
     except Exception:
         return to_json
-    return lambda value: adapter.dump_json(value, warnings=False)
+    serialize = adapter.serializer.to_json
+    return lambda value: serialize(value, warnings=False)
 
 
 def _loc(param: Param) -> list[str]:

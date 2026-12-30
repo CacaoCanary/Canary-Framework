@@ -11,6 +11,7 @@ from typing import Any, Never
 
 from canary_framework.core import (
     Canary,
+    Context,
     DeclarationError,
     LifecycleError,
     init,
@@ -129,6 +130,9 @@ class App(Canary):
         async with connection_context(scope, self, budget=budget):
             await app(scope, receive, send)
 
+    # 只为这个入口保证连接上下文。子类覆盖 __call__ 后由 Server 照常包裹。
+    __canary_connection__ = __call__
+
     async def _lifespan(self, receive: _Receive, send: _Send) -> None:
         """由服务器的 lifespan 消息驱动这张图；已经由 Canary 启动的，只应答、不重复驱动。"""
         owns = False
@@ -207,38 +211,58 @@ class _Web:
             return
         if kind != "http":
             return
-        request = Request(scope, receive, max_body_size=self._max_body_size)
-        try:
-            await self._serve_http(request, send)
-        except ClientDisconnect:
-            # 对端已离开，不能再发送错误响应。
-            return
-        finally:
-            await request.aclose()
-
-    async def _serve_http(self, request: Request, send: _Send) -> None:
+        direct = self._table.direct.get((scope["path"], scope["method"]))
+        request: Request | None = None
         failure: Exception | None = None
         sending = False
-        while True:
-            try:
-                # 接口和错误处理器各有自己的作用域。将异常交给处理器之前先让资源看到它。
-                async with request._begin("request"):
-                    async with request._begin("call"):
-                        if failure is None:
-                            response = await self._answer(request)
+        parent = Context.current()
+        try:
+            while True:
+                try:
+                    # 同一套执行边界。失败时先回收两层资源，再为错误处理器建立新的一对。
+                    lifetime = parent.child() if parent is not None else Context()
+                    async with lifetime:
+                        async with lifetime.child() as call:
+                            if direct is not None:
+                                scope["canary.route"] = direct.path
+                                response = direct.response(await direct.call())
+                            else:
+                                if request is None:
+                                    request = Request(
+                                        scope, receive, max_body_size=self._max_body_size
+                                    )
+                                request._request, request._call = lifetime, call
+                                if failure is None:
+                                    response = await self._answer(request)
+                                else:
+                                    response = await self._recover(request, failure)
+                        sending = True
+                        if (
+                            request is None
+                            and isinstance(response.body, bytes)
+                            and scope["method"] != "HEAD"
+                        ):
+                            await response.send(send)
                         else:
-                            response = await self._recover(request, failure)
-                    sending = True
-                    await request.respond(response, send)
-                return
-            except Exception as exc:
-                if sending or isinstance(exc, ClientDisconnect):
-                    raise
-                if failure is not None:
-                    # 错误处理器本身失败时不再递归调用处理器。
-                    await request.respond(_fallback(request, exc), send)
+                            if request is None:
+                                request = Request(scope, receive, max_body_size=self._max_body_size)
+                            await request.respond(response, send)
                     return
-                failure = exc
+                except Exception as exc:
+                    if sending or isinstance(exc, ClientDisconnect):
+                        raise
+                    if failure is not None:
+                        # 错误处理器本身失败时不再递归调用处理器。
+                        assert request is not None
+                        await request.respond(_fallback(request, exc), send)
+                        return
+                    direct = None
+                    failure = exc
+        except ClientDisconnect:
+            return
+        finally:
+            if request is not None:
+                await request.aclose()
 
     async def _answer(self, request: Request) -> Response:
         found = self._table.find(request.scope["path"])
@@ -262,6 +286,8 @@ class _Web:
         request.scope["canary.route"] = endpoint.path
         if names:
             request.path_params = dict(zip(names, values, strict=True))
+        if not chain:
+            return await endpoint(request)
         return await answer(request, chain, endpoint)
 
     async def _connect(self, scope: _Message, receive: _Receive, send: _Send) -> None:

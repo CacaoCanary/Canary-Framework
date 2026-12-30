@@ -13,9 +13,12 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMappi
 from typing import Any, ClassVar
 
 import uvicorn
+from uvicorn.protocols.http.auto import AutoHTTPProtocol
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from canary_framework.core import Canary, LifecycleError, Running, deps_of, scope_of, start, stop
 from canary_framework.web.asgi import Application, connection_context, dispatch
+from canary_framework.web.asgi.server.http import BufferedH11
 
 #: 不能当作类参数传给 uvicorn 的选项：它们在这里另有归属。
 _OWNED = frozenset({"app", "host", "port", "uds", "fd", "reload", "workers"})
@@ -128,7 +131,7 @@ class Server(Canary):
         """
         own: Application | None = getattr(self, "app", None)
         if own is not None:
-            return own
+            return _connections(own)
         instances = scope_of(self).instances
         routes: dict[str, Application] = {}
         for cls in deps_of(type(self)):
@@ -148,7 +151,18 @@ class Server(Canary):
                 f"(callable, with a path attribute), "
                 f"or assign self.app in an @init hook."
             )
-        return dispatch(routes)
+        # 唯一根应用若在入口自行建立连接上下文，外面没有其他使用者。
+        # 第三方应用、覆盖入口的子类和显式 lifespan 仍按原协议分发。
+        if (
+            len(routes) == 1
+            and "/" in routes
+            and self.__canary_server__.get("lifespan", "off") == "off"
+        ):
+            root = routes["/"]
+            cls = type(root)
+            if getattr(cls, "__canary_connection__", None) is cls.__call__:
+                return root
+        return _connections(dispatch(routes))
 
     @start
     async def _listen(self) -> Running:
@@ -160,7 +174,9 @@ class Server(Canary):
         # WebSocket 默认用 wsproto：uvicorn 的 websockets-sansio 实现在应用以 HTTP 响应拒绝握手
         # 时，误报一条 "ASGI callable returned without completing handshake." 的错误日志。
         options = {"log_config": None, "lifespan": "off", "ws": "wsproto", **self.__canary_server__}
-        server = self._uvicorn = _Uvicorn(uvicorn.Config(_connections(app), **options))
+        if "http" not in options and AutoHTTPProtocol is H11Protocol:
+            options["http"] = BufferedH11
+        server = self._uvicorn = _Uvicorn(uvicorn.Config(app, **options))
         serving = self._serving = asyncio.create_task(server.serve(sockets=[sock]))
         ready = asyncio.create_task(server.ready.wait())
         try:

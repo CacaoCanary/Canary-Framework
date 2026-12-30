@@ -237,3 +237,51 @@ async def test_managed_monitor_stays_closed_until_restart() -> None:
         await monitor.start()
         assert await monitor.ready()
         assert (await http.get("/")).status_code == 404
+
+
+async def test_argumentless_route_releases_call_before_send_and_rolls_back_before_recovery() -> (
+    None
+):
+    events: list[str] = []
+
+    class Service(App):
+        budget = 30
+
+        @get("/")
+        async def plain(self) -> Response:
+            ctx = Context.current()
+            assert ctx is not None and ctx.deadline is not None
+            ctx.bind(activity, "inside")
+            await ctx.enter(_record(events, "return"))
+            return Response("ok")
+
+        @get("/fail")
+        async def fail(self) -> None:
+            ctx = Context.current()
+            assert ctx is not None
+            ctx.bind(activity, "failed")
+            await ctx.enter(_record(events, "rollback"))
+            raise ValueError
+
+        @error(ValueError)
+        async def recover(self, request: Request, exc: ValueError) -> Response:
+            ctx = Context.current()
+            assert ctx is not None and ctx.get(activity) is None
+            assert events[-1] == "rollback"
+            await request.enter(_record(events, "release"))
+            return Response("recovered")
+
+    async def receive() -> dict[str, object]:
+        return {"type": "http.disconnect"}
+
+    async def send(message: object) -> None:
+        ctx = Context.current()
+        assert ctx is not None and ctx.get(activity) is None and ctx.deadline is not None
+        if isinstance(message, dict) and message["type"] == "http.response.body":
+            events.append(message["body"].decode())
+
+    async with Service() as service:
+        for path in ("/", "/fail"):
+            await service({"type": "http", "path": path, "method": "GET"}, receive, send)
+            assert Context.current() is None
+    assert events == ["return", "ok", "rollback", "recovered", "release"]

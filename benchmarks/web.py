@@ -4,20 +4,25 @@
 
     uv run python benchmarks/web.py
     uv run python benchmarks/web.py --only canary
+    uv run python benchmarks/web.py --only native
+    uv run python benchmarks/web.py --only canary --cases ping body
+    uv run python benchmarks/web.py --only canary --roundtrip
     uv run python benchmarks/web.py --seconds 5 --connections 128 --routes 0
+    taskset -c 8,12 .venv/bin/python benchmarks/web.py --check-throughput 4 --connections 32 --seconds 5
 
 - ``fastapi``：FastAPI 应用，由 ``uvicorn.run`` 服务。
 - ``canary``：应用单元（``web.asgi.app``），由服务器单元（``web.asgi.server``）服务。
+- ``canary-h11``：相同的应用单元，显式使用 Uvicorn 原生 h11 协议实现。
+- ``native``：仅提供 ping 的原生 ASGI 函数，用相同的 Uvicorn 和 asyncio 测量下限。
 
-两边的 HTTP 解析都是 uvicorn，校验与序列化都是 pydantic，所以差别来自二者之间的那一层：
-路由查找、形参绑定、依赖解析、响应的组装。服务器单元另外关掉了 Nagle 算法，这对回环上的
-短连接复用有影响，也算在 ``canary`` 一侧。
+比较的是完整的服务路径，包含路由查找、形参绑定、依赖解析、响应组装等开销。
+Uvicorn 默认选择 h11 时，``canary`` 还包含合并短写入和复用空闲计时器的效果。
 
 业务接口之后各有 ``--routes`` 条带路径参数的接口，``last`` 场景命中其中最后一条：FastAPI 按
 注册顺序逐条匹配，应用单元按段走前缀树。数字只在同一台机器、同一次运行里可比。
 
-压测客户端是本文件里的一个极简 HTTP/1.1 客户端（长连接、不做管线化），自己占若干个进程；
-它与服务器抢同一批核，所以绝对数值偏保守。
+默认压测客户端是本文件里的极简 HTTP/1.1 客户端（长连接、不做管线化），自己占若干个进程，
+与服务器抢同一批核。``--roundtrip`` 改用 HTTPX 与 Canary Client，测单连接逐次往返。
 """
 
 from __future__ import annotations
@@ -31,6 +36,11 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
+from http.client import HTTPConnection
+from itertools import permutations
+from queue import Empty
+from statistics import median
 from typing import Any
 
 from pydantic import BaseModel
@@ -61,7 +71,34 @@ ITEMS = [
     for i in range(1000)
 ]
 
-# ---------------------------------------------------------------- the two servers
+# ---------------------------------------------------------------- the servers
+
+
+def serve_native(port: int, routes: int) -> None:
+    """Serve the same JSON ping without a framework or a routing table."""
+    import uvicorn
+    from pydantic_core import to_json
+
+    async def ping(scope: Any, receive: Any, send: Any) -> None:
+        assert scope["method"] == "GET" and scope["path"] == "/api/ping"
+        body = to_json({"ok": True})
+        headers = [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode("ascii")),
+        ]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+    uvicorn.run(
+        ping,
+        host=HOST,
+        port=port,
+        log_config=None,
+        access_log=False,
+        loop="asyncio",
+        lifespan="off",
+        ws="wsproto",
+    )
 
 
 def serve_fastapi(port: int, routes: int) -> None:
@@ -109,7 +146,7 @@ def serve_fastapi(port: int, routes: int) -> None:
     uvicorn.run(app, host=HOST, port=port, log_config=None, access_log=False)
 
 
-def serve_canary(port: int, routes: int) -> None:
+def serve_canary(port: int, routes: int, **options: Any) -> None:
     from canary_framework import dep
     from canary_framework.web.asgi.app import App, Router, get, post
     from canary_framework.web.asgi.server import Server
@@ -155,7 +192,7 @@ def serve_canary(port: int, routes: int) -> None:
     class Web(App):
         api = dep(Api)
 
-    class Gateway(Server, access_log=False):
+    class Gateway(Server, access_log=False, **options):
         web = dep(Web)
         host = HOST
 
@@ -172,7 +209,16 @@ def serve_canary(port: int, routes: int) -> None:
     asyncio.run(main())
 
 
-SERVERS = {"fastapi": serve_fastapi, "canary": serve_canary}
+def serve_canary_h11(port: int, routes: int) -> None:
+    serve_canary(port, routes, http="h11")
+
+
+SERVERS = {
+    "fastapi": serve_fastapi,
+    "canary": serve_canary,
+    "canary-h11": serve_canary_h11,
+    "native": serve_native,
+}
 
 # ---------------------------------------------------------------- the load
 
@@ -245,18 +291,75 @@ def load(
     ]
     for worker in workers:
         worker.start()
-    gathered = [results.get() for _ in workers]
-    for worker in workers:
-        worker.join()
+    try:
+        gathered = [results.get(timeout=seconds + 10) for _ in workers]
+    except Empty:
+        for worker in workers:
+            worker.terminate()
+        raise SystemExit("load generator failed or timed out") from None
+    finally:
+        for worker in workers:
+            worker.join()
+        results.close()
     statuses = set().union(*(statuses for _, statuses in gathered))
     if statuses != {expected}:
         raise SystemExit(f"expected only {expected!r}, got {sorted(statuses)}")
-    latencies = sorted(latency for found, _ in gathered for latency in found)
+    return _summary([latency for found, _ in gathered for latency in found], seconds)
+
+
+def _summary(latencies: list[float], seconds: float) -> tuple[float, float, float]:
+    latencies.sort()
     return (
         len(latencies) / seconds,
         latencies[len(latencies) // 2] * 1000,
         latencies[int(len(latencies) * 0.99)] * 1000,
     )
+
+
+async def roundtrip(port: int, seconds: float) -> dict[str, tuple[float, float, float]]:
+    """Time one outstanding request at a time with warm, independent TCP connections."""
+    import httpx
+
+    from canary_framework import Context
+    from canary_framework.web import REQUEST_ID
+    from canary_framework.web.client import Client
+
+    target = f"http://{HOST}:{port}"
+
+    def pool() -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url=target, trust_env=False)
+
+    class Service(Client):
+        def build(self) -> httpx.AsyncClient:
+            return pool()
+
+    class Forwarding(Service):
+        forward_request_id = True
+        forward_budget = True
+
+    async with pool() as native, Service() as api, Forwarding() as downstream:
+        cases = {"HTTPX": None, "Client": api, "forward": downstream}
+        samples: dict[str, list[float]] = {name: [] for name in cases}
+        elapsed = dict.fromkeys(cases, 0.0)
+        # 正反各跑一半，降低池的预热和场景顺序对短请求的影响。
+        for label in (*cases, *reversed(cases)):
+            service = cases[label]
+            budget = seconds + 30 if service is downstream else None
+            async with Context(service, budget=budget) as ctx:
+                ctx.bind(REQUEST_ID, "test")
+                http = native if service is None else service.http
+                for _ in range(50):
+                    reply = await http.get("/api/ping")
+                    assert reply.status_code == 200 and reply.content == b'{"ok":true}'
+                start = time.perf_counter()
+                while time.perf_counter() - start < seconds / 2:
+                    began = time.perf_counter()
+                    client = native if service is None else service.http
+                    reply = await client.get("/api/ping")
+                    samples[label].append(time.perf_counter() - began)
+                    assert reply.status_code == 200 and reply.content == b'{"ok":true}'
+                elapsed[label] += time.perf_counter() - start
+        return {label: _summary(samples[label], elapsed[label]) for label in cases}
 
 
 def _free_port() -> int:
@@ -283,15 +386,67 @@ def measure(stack: str, args: argparse.Namespace) -> dict[str, tuple[float, floa
     server = subprocess.Popen([*command, "--routes", str(args.routes)])
     try:
         _wait_until_listening(port, server)
+        if args.roundtrip:
+            return asyncio.run(roundtrip(port, args.seconds))
         cases = scenarios(args.routes)
         load(port, *cases["ping"], 1.0, args.processes, args.connections)  # 预热
         return {
             name: load(port, data, expected, args.seconds, args.processes, args.connections)
             for name, (data, expected) in cases.items()
+            if not args.cases or name in args.cases
         }
     finally:
         server.terminate()
         server.wait()
+
+
+def check_throughput(args: argparse.Namespace) -> None:
+    """Rotate three resident services on one core, separate from the load generators."""
+    from uvicorn.protocols.http.auto import AutoHTTPProtocol
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    if AutoHTTPProtocol is not H11Protocol:
+        raise SystemExit(
+            "This baseline requires Uvicorn to select h11. Use a clean dev environment."
+        )
+    ping = scenarios(0)["ping"]
+    ports: dict[str, int] = {}
+    rates: dict[str, list[float]] = {"native": [], "canary-h11": [], "canary": []}
+    with ExitStack() as services:
+        for name in rates:
+            port = ports[name] = _free_port()
+            command = ["taskset", "-c", str(args.check_throughput), sys.executable, __file__]
+            command += ["--serve", name, "--port", str(port), "--routes", str(args.routes)]
+            server = services.enter_context(subprocess.Popen(command))
+            services.callback(server.terminate)
+            _wait_until_listening(port, server)
+            # 计时前验证实际响应，计时期间仍逐个检查状态码、读取完整响应体。
+            probe = HTTPConnection(HOST, port, timeout=5)
+            try:
+                probe.request("GET", "/api/ping")
+                reply = probe.getresponse()
+                if reply.status != 200 or reply.read() != b'{"ok":true}':
+                    raise SystemExit(f"invalid ping response from {name}")
+            finally:
+                probe.close()
+        for i, order in enumerate(permutations(rates), 1):
+            for name in order:
+                load(ports[name], *ping, 0.75, args.processes, args.connections)
+                rate, p50, p99 = load(
+                    ports[name], *ping, args.seconds, args.processes, args.connections
+                )
+                rates[name].append(rate)
+                print(
+                    f"{i} {name:12} {rate:9.1f} req/s  p50 {p50:.3f} ms  p99 {p99:.3f} ms",
+                    flush=True,
+                )
+
+    base = median(rates["native"])
+    for name, samples in rates.items():
+        rate = median(samples)
+        print(f"median {name:12} {rate:9.1f} req/s  {rate / base:.2%}")
+    if median(rates["canary"]) / base <= 0.90:
+        raise SystemExit("Canary throughput must exceed 90% of native ASGI")
 
 
 def main() -> None:
@@ -303,22 +458,57 @@ def main() -> None:
     parser.add_argument(
         "--only", choices=sorted(SERVERS), help="只测一个框架，便于在两个提交间对照"
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cases", nargs="+", choices=sorted(scenarios(1)), help="仅压测指定场景")
+    mode.add_argument("--roundtrip", action="store_true", help="对照 HTTPX 和 Client 的单连接 ping")
+    mode.add_argument(
+        "--check-throughput",
+        type=int,
+        metavar="CPU",
+        help="在指定核上轮测 ping，检查 90%% 吞吐目标（Linux）",
+    )
     parser.add_argument("--serve", choices=sorted(SERVERS), help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=0, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.serve:
         SERVERS[args.serve](args.port, args.routes)
         return
+    if args.seconds <= 0:
+        parser.error("--seconds must be positive")
+    if args.check_throughput is not None:
+        if (
+            args.only
+            or args.processes <= 0
+            or args.connections <= 0
+            or args.connections % args.processes
+        ):
+            parser.error(
+                "--check-throughput compares all stacks and needs equal connections per worker"
+            )
+        check_throughput(args)
+        return
+    if args.only == "native":
+        args.routes = 0
+        if args.cases and args.cases != ["ping"]:
+            parser.error("native supports only ping")
+        args.cases = ["ping"]
+    if args.cases and "last" in args.cases and args.routes <= 0:
+        parser.error("last requires --routes > 0")
+    if args.roundtrip:
+        if not args.only:
+            parser.error("--roundtrip requires --only")
+        args.connections = 1
 
     print(
-        f"{args.connections} connections, {args.seconds:g}s per scenario, "
+        f"{args.connections} connection{'s' if args.connections != 1 else ''}, "
+        f"{args.seconds:g}s per scenario, "
         f"{args.routes} extra routes\n"
     )
     columns = f"{'req/s':>10}{'p50 ms':>8}{'p99 ms':>8}"
     if args.only:
         print(f"{'scenario':9}{columns}")
         for name, (rps, p50, p99) in measure(args.only, args).items():
-            print(f"{name:9}{rps:>10.0f}{p50:>8.2f}{p99:>8.2f}")
+            print(f"{name:9}{rps:>10.0f}{p50:>8.3f}{p99:>8.3f}")
         return
 
     measured = {stack: measure(stack, args) for stack in ("fastapi", "canary")}

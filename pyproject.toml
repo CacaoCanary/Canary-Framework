@@ -55,7 +55,7 @@ config = ["pydantic-settings>=2.15"]
 # app 包含表单上传和 OpenAPI，可交给任意 ASGI 服务器。
 app = ["pydantic>=2.7", "python-multipart>=0.0.20"]
 # uvicorn 本身不带 WebSocket 实现；不装的话握手被拒，只留一条警告。服务器单元默认用 wsproto。
-server = ["uvicorn>=0.52", "wsproto>=1.2"]
+server = ["uvicorn>=0.52", "h11>=0.16", "wsproto>=1.2"]
 web = ["canary-framework[app,server]", "httpx>=0.28"]
 # 全部运行时功能。文档、测试和开发工具按需安装。
 all = ["canary-framework[config,web]"]

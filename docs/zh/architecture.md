@@ -114,7 +114,7 @@ lab: architecture
 | `web/client.py` | [HTTP 客户端](extensions/client.md)与出站传播 | `core`、`web` | httpx |
 | `web/asgi/` | 协议层的 `Application`、`connection_context` 和 `dispatch` | `core` | 无 |
 | `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web`、`web.asgi` | pydantic、python-multipart |
-| `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, wsproto |
+| `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, h11, wsproto |
 
 `web/asgi` 按协议的两侧分成两个子包。`app` 是应用一侧：应用单元自己就是一个 ASGI 应用，可以
 交给任何 ASGI 服务器。`server` 是服务器一侧：它服务任何 ASGI 应用。两者互不依赖，只共用父包
