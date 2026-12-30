@@ -4,6 +4,14 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed / 调整
+
+- The documentation has a new logo and a bilingual homepage. Each scroll plays one
+  scene of the dependency and lifecycle animation. Readers can skip to installation
+  or use the system's reduced motion setting to go there directly.
+  中英文文档更新了标志和首页。每次滚动播放一幕依赖与生命周期动画，可随时跳至安装区。
+  开启系统的“减少动态效果”后，首页直接显示安装命令和文档入口。
+
 ## [2.1.0] — 2026-12-30
 
 ### Added / 新增

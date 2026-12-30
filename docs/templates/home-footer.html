@@ -1,0 +1,42 @@
+<footer class="cf-footer">
+  <div class="md-grid">
+    <div class="cf-footer-links">
+      <div class="cf-footer-brand">
+        <a class="cf-brand" href="{{ link('') }}">
+          <img src="{{ 'assets/canary.svg' | url }}" width="32" height="32" alt="">Canary
+        </a>
+        <p>{{ 'Python 依赖注入与生命周期管理' if zh else 'Dependency injection and lifecycles for Python' }}</p>
+      </div>
+      <nav aria-labelledby="cf-guides-title">
+        <strong id="cf-guides-title">{{ '文档' if zh else 'Documentation' }}</strong>
+        <a href="{{ link('quickstart/') }}">{{ '快速开始' if zh else 'Quick start' }}</a>
+        <a href="{{ link('dependency-injection/') }}">{{ '依赖声明' if zh else 'Dependencies' }}</a>
+        <a href="{{ link('lifecycle/') }}">{{ '生命周期' if zh else 'Lifecycle' }}</a>
+        <a href="{{ link('api-reference/') }}">{{ 'API 参考' if zh else 'API reference' }}</a>
+      </nav>
+      <nav aria-labelledby="cf-project-title">
+        <strong id="cf-project-title">{{ '项目' if zh else 'Project' }}</strong>
+        <a href="{{ config.repo_url }}">GitHub</a>
+        <a href="https://pypi.org/project/canary-framework/">PyPI</a>
+        <a href="{{ config.repo_url }}/blob/main/CHANGELOG.md">{{ '更新日志' if zh else 'Changelog' }}</a>
+        <a href="{{ link('contributing/') }}">{{ '参与贡献' if zh else 'Contributing' }}</a>
+      </nav>
+      <address>
+        <strong>{{ '作者与联系' if zh else 'Author & contact' }}</strong>
+        <a rel="author" href="{{ config.repo_url.rsplit('/', 1)[0] }}">
+          {% include ".icons/octicons/mark-github-16.svg" %}{{ config.site_author }}
+        </a>
+        <a href="mailto:{{ config.extra.author_email }}">
+          {% include ".icons/octicons/mail-16.svg" %}{{ config.extra.author_email }}
+        </a>
+        <a href="{{ config.repo_url }}/issues">
+          {% include ".icons/octicons/comment-discussion-16.svg" %}{{ '反馈问题' if zh else 'Report an issue' }}
+        </a>
+      </address>
+    </div>
+    <div class="cf-footer-base">
+      <span>{{ config.copyright }}</span>
+      <a href="{{ link('') }}">{{ '返回顶部' if zh else 'Back to top' }} {% include ".icons/octicons/arrow-up-16.svg" %}</a>
+    </div>
+  </div>
+</footer>
