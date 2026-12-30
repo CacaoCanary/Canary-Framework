@@ -13,7 +13,7 @@ theme:
   custom_dir: docs/templates
   font: false
   logo: assets/canary.svg
-  favicon: assets/canary.svg
+  favicon: assets/canary-wing.ico
   palette:
     - scheme: default
       toggle:
