@@ -13,7 +13,7 @@ pip install "canary-framework[server]"
 
 ## 端口什么时候可用？ {#port}
 
-先用 `pip install "canary-framework[web]" httpx` 安装应用、服务器和测试客户端。
+先用 `pip install "canary-framework[web]" httpx` 安装应用、服务器和示例所用的测试客户端。
 这里仅监听本机回环地址，`port = 0` 让操作系统选择空闲端口。程序发出一次真实的 HTTP 请求后自动退出。
 
 <!-- verify -->
@@ -58,8 +58,11 @@ bound: True
 after stop: 0
 ```
 
-进入上下文时已经可以向实际端口发送请求。退出后 `port` 恢复为声明值，重启时需要重新读取。
+进入上下文时已经可以向实际端口发送请求。退出后 `port` 恢复为声明值，创建新实例时需要重新读取。
 如果只关心参数绑定，用 [ASGITransport](app.md#trace) 就够了。要验证端口、监听或停机行为，再像这里一样走套接字。
+
+每个 HTTP 请求和 WebSocket 连接都有独立的[执行上下文](../context.md)，手写 ASGI 应用
+也能用 `Context.current()`。服务器先通知长连接关闭，再由应用等待执行结束并归还资源。
 
 ## 依赖即服务
 
@@ -92,8 +95,12 @@ async with Gateway():
 应用是被依赖的一方，所以它们的 `@start` 先于监听、`@stop` 晚于关闭——数据库也一样。这就是
 依赖顺序，不需要另外安排。
 
+当图还要求 `start` 之后的阶段时，监听端口可能已经绑定，`App` 要等整图就绪后才接受请求。
+对外发布地址前应检查整图就绪状态。停机开始后服务器会通知长连接关闭，避免自定义退出阶段
+等待 WebSocket 归还时，连接还在等 `@stop` 发出关闭通知。
+
 - 端口被占用时 `start()` 抛出 `OSError`，已启动的依赖照常回收。
-- `port = 0` 由系统分配端口。服务期间 `server.port` 是实际端口，停止后还原成 0，所以重启会
+- `port = 0` 由系统分配端口。服务期间 `server.port` 是实际端口，停止后还原成 0，所以新实例会
   重新分配。
 - 两个应用的 `path` 相同时，`start()` 抛出 `LifecycleError`。
 - 同一个应用单元可以被两个 `Server` 依赖，例如对外一个端口、对内一个端口；它仍然只有一个
@@ -204,13 +211,29 @@ class Gateway(Server):
 
 ## uvicorn 的配置
 
-`Server` 内部用 uvicorn。类参数原样传给 `uvicorn.Config`，子类继承父类的类参数，只覆盖自己
-写出的那些：
+`target` 由 Canary 用来选择生命周期阶段。其余服务器选项传给 `uvicorn.Config`，子类继承未覆盖的选项。
 
 ```python
 class Gateway(Server, timeout_graceful_shutdown=10, proxy_headers=True):
     api = dep(LibraryApi)
 ```
+
+### HTTP/1.1 长连接
+
+没有指定 `http` 且 uvicorn 自动选择 h11 时，Canary 会把相邻的响应头和首块数据合并写入，
+合计上限为 16 KiB。首块没有立即到达时，最迟在事件循环的下一轮发出响应头。
+WebSocket 升级前会交还原始传输。显式指定 `http="h11"` 可使用 uvicorn 自带的实现。
+
+空闲长连接共用本连接的一个计时器。收到新数据时，上一轮的空闲截止时间立即失效。
+当请求和响应都已完整结束，且没有排队数据时，才开始计算新的空闲期。
+流水线请求、尚未读完的上传和关闭中的连接仍由 uvicorn 处理。
+`timeout_keep_alive` 控制两次请求之间的空闲时间，处理中请求的执行预算由 `App` 管理。
+
+当唯一的根应用使用 `App` 原生入口且未启用 lifespan 时，连接由 `App` 直接登记。
+第三方应用或覆盖了 `__call__` 的子类仍有服务器提供的外层上下文。
+两种路径都保留调用结束、响应结束和应用停机各自的资源回收顺序。
+
+### 停机与协议选项
 
 `timeout_graceful_shutdown` 值得设。不设时 `@stop` 会一直等到在途请求全部结束：一个不结束
 的长连接就能让停机卡住，排在它后面的数据库等依赖也得不到回收，进程最后被强行杀掉。
@@ -223,7 +246,7 @@ uvicorn 本身不带 WebSocket 实现，`canary-framework[server]` 一并装上 
 响应拒绝握手时（见 [Web 应用 › WebSocket](app.md#websocket)），它会误报一条 "ASGI callable
 returned without completing handshake." 错误日志。要换实现，写类参数 `ws=...`。
 
-## 进程归 Canary
+## 进程归 Canary {#process}
 
 生命周期由 Canary 驱动，因此：
 
@@ -231,18 +254,44 @@ returned without completing handshake." 错误日志。要换实现，写类参�
 - 没有 `--reload` 与 `--workers`。需要它们时不用 `Server`，把[应用单元](app.md)直接交给
   uvicorn。
 
-响应信号的入口：
+只等系统信号时，监听器提前退出，主协程却可能还在等待。比如设置 `limit_max_requests=1` 后，
+第一条请求处理完，监听任务就会正常返回。下面的 Unix 入口同时等待退出信号和
+[本轮监听任务](../lifecycle.md#entry)，任何一方完成都会离开 `async with`。
 
 ```python
+import asyncio
+import signal
+
+from canary_framework import entry_of
+
+
 async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    signals = (signal.SIGINT, signal.SIGTERM)
+    for sig in signals:
         loop.add_signal_handler(sig, stop.set)
-
-    async with Gateway():
-        await stop.wait()
+    try:
+        async with Gateway() as gateway:
+            listener = asyncio.create_task(entry_of(gateway).wait())
+            signal_received = asyncio.create_task(stop.wait())
+            try:
+                await asyncio.wait(
+                    {listener, signal_received}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if listener.done():
+                    await listener
+            finally:
+                listener.cancel()
+                signal_received.cancel()
+                await asyncio.gather(listener, signal_received, return_exceptions=True)
+    finally:
+        for sig in signals:
+            loop.remove_signal_handler(sig)
 ```
+
+`listener` 是观察任务。取消它只停止等待，实际监听器仍由 `Server` 的停止钩子关闭。
+监听失败时，`await listener` 会抛出原异常。
 
 `Server` 不必是根单元。守护进程顺带开一个管理端口，就是根上多一条 `dep(AdminServer)`。
 

@@ -1,34 +1,16 @@
-"""性质测试：随机依赖图 × 随机钩子行为 × 随机调用时序，断言生命周期的不变量。
-
-图、每个钩子让出事件循环的次数与是否失败、调用方的时序（正常进出、``start()`` 进行中
-``stop()``、``start()`` 进行中被取消、停止后再次启动、随机启动与停止部分单元、只调用
-``start()``）都由 hypothesis 生成。耗时用"让出事件循环若干次"表示而不是真实的时间，因此每个例子都是确定的，
-失败时可以稳定复现。
-
-每个场景结束时都会再 ``stop()`` 一次，代表应用最终关闭。之后检查：
-
-1. **配对**：每个单元的事件序列形如 ``(start_begin [start_end] stop)*``——每次进入 ``@start``
-   恰好被回收一次，且启动完成（如果完成了）一定早于回收，不会有资源在回收之后才获取。
-   失败或被取消的 ``@start`` 在下一次进入之前一定已被回收。
-2. **回收安全**：回收一个单元时，依赖它且仍持有资源的单元都已回收。
-3. **进入顺序**：一个单元开始某个阶段时，它的依赖都已完成该阶段。
-4. **``@init`` 只运行一次**。
-5. **异常如实**：调用方收到的异常都来自钩子，框架内部的异常不外泄；有钩子失败时调用方
-   一定收到异常。
-6. **停止一个单元**：``stop()`` 返回后，它仍持有资源当且仅当它仍被使用。
-7. **失败的启动自行回收**：``start()`` 失败返回时，它为此获取的一切都已释放。
-"""
+"""随机 DAG 和异步交错。验证一次性、依赖顺序、配对回收、失败汇总及取消。"""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from canary_framework import Canary, dep, init, scope_of, start, stop
+from canary_framework import Canary, dep, init, start, stop
 
 pytestmark = pytest.mark.integration
 
@@ -56,9 +38,6 @@ class Scenario:
     units: tuple[UnitSpec, ...]
     kind: str
     trigger: int
-    #: "partial" 场景中依次直接启动、再依次停止的单元
-    starts: tuple[int, ...] = ()
-    stops: tuple[int, ...] = ()
 
 
 rare_failure = st.builds(
@@ -81,14 +60,8 @@ def scenarios(draw: st.DrawFn) -> Scenario:
                 stop=draw(rare_failure),
             )
         )
-    kind = draw(
-        st.sampled_from(
-            ["context", "stop_during_start", "cancel_start", "restart", "partial", "bare_start"]
-        )
-    )
-    picks = st.lists(st.integers(0, size - 1), max_size=size + 2)
-    starts, stops = (draw(picks), draw(picks)) if kind == "partial" else ([], [])
-    return Scenario(tuple(units), kind, draw(st.integers(0, 12)), tuple(starts), tuple(stops))
+    kind = draw(st.sampled_from(["context", "stop_during_start", "cancel_start", "bare_start"]))
+    return Scenario(tuple(units), kind, draw(st.integers(1, 12)))
 
 
 Event = tuple[int, str]
@@ -97,7 +70,7 @@ Event = tuple[int, str]
 def build(units: tuple[UnitSpec, ...], log: list[Event]) -> type[Canary]:
     """Build one Canary class per spec, plus a root that depends on all of them."""
 
-    def hook(index: int, phase: str, spec: Hook):  # type: ignore[no-untyped-def]
+    def hook(index: int, phase: str, spec: Hook) -> Callable[[Canary], Awaitable[None]]:
         async def run(self: Canary) -> None:
             log.append((index, f"{phase}_begin" if phase != "stop" else "stop"))
             try:
@@ -150,9 +123,6 @@ async def drive(
     match scenario.kind:
         case "context":
             await settle(_enter_and_leave(root), caught)
-        case "restart":
-            await settle(_enter_and_leave(root), caught)
-            await settle(_enter_and_leave(root), caught)
         case "stop_during_start":
             await settle(root.init(), caught)
             if not caught:
@@ -160,16 +130,6 @@ async def drive(
                 await ticks(scenario.trigger)
                 await settle(root.stop(), caught)
                 await settle(starting, caught)
-        case "partial":
-            await settle(root.init(), caught)
-            if not caught:
-                scope = scope_of(root)
-                units = [scope.instance(cls) for cls in type(root).units]  # type: ignore[attr-defined]
-                for index in scenario.starts:
-                    await settle(units[index].start(), caught)  # type: ignore[attr-defined]
-                for index in scenario.stops:
-                    await settle(units[index].stop(), caught)  # type: ignore[attr-defined]
-                    log.append((index, "stop_returned"))
         case "bare_start":
             await settle(root.init(), caught)
             if not caught:
@@ -202,10 +162,11 @@ def check(scenario: Scenario, log: list[Event], caught: list[BaseException]) -> 
     units = scenario.units
     dependents = {i: [j for j, u in enumerate(units) if i in u.deps] for i in range(len(units))}
 
-    # 1. 配对：(start_begin [start_end] stop)*；失败或被取消之后只能是 stop
+    # 每个单元至多进入一次，包括失败和取消。
     watched = {"start_begin", "start_end", "start_raise", "start_cancel", "stop"}
     for index in range(len(units)):
         sequence = [e for i, e in log if i == index and e in watched]
+        assert sequence.count("start_begin") <= 1
         state = "idle"
         for event in sequence:
             match state, event:
@@ -243,11 +204,6 @@ def check(scenario: Scenario, log: list[Event], caught: list[BaseException]) -> 
                 assert not still, f"U{index} reclaimed while {still} still depend on it"
                 holding.discard(index)
                 done["start"].discard(index)
-            case "stop_returned":
-                in_use = any(j in holding for j in dependents[index])
-                assert (index in holding) == in_use, (
-                    f"U{index} holds={index in holding} while in use={in_use} after stop()"
-                )
             case "start_failed":
                 assert not holding, f"a failed start() left {sorted(holding)} running"
 

@@ -52,6 +52,62 @@ if __name__ == "__main__":
 - `stream()` 只消费一次。先读 `body()` 就能从缓存重放；直接消费流或解析表单后再读原始字节会抛出 `RuntimeError`。
 - 请求体还没收完就断开会抛出 `ClientDisconnect`。应用结束这次调用，已读的半截数据不会作为正常请求体交给接口。
 
+## 响应开始后继续读取上传
+
+接口返回时，Canary 无法预知响应生成器将来是否还要读取上传数据。默认的 `request.stream()`
+只借到 `call` 结束。发送流式响应时，框架逐块丢弃剩余输入，才能及时看到半途断开的消息。
+丢弃的字节也计入上限。响应先结束时，框架立即停止监听。
+
+若响应依赖后续输入，在接口返回前取得 `scope="request"` 的迭代器。取得时就锁定唯一读取者，
+第一次迭代才读取数据。旧代码如果在 `convert()` 内首次调用 `request.stream()`，把这一步移到外面。
+
+<!-- verify -->
+```python title="preview.py"
+import asyncio
+
+import httpx
+
+from canary_framework.web.asgi.app import App, Request, Response, post
+
+
+class Imports(App):
+    budget = 30
+
+    @post("/preview")
+    async def preview(self, request: Request) -> Response:
+        source = request.stream(scope="request")
+
+        async def convert():
+            try:
+                async for chunk in source:
+                    yield chunk.upper()
+            finally:
+                await source.aclose()
+
+        return Response(convert(), media_type="application/octet-stream")
+
+
+async def main():
+    async with Imports() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/preview", content=b"canary")
+            print(response.status_code, response.content)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python preview.py"
+200 b'CANARY'
+```
+
+- 有未读输入要跨过 `call` 时，请设置 `App.budget` 或继承有效的[执行预算](client.md)。这里的 30 秒从请求开始计时。缺少预算会在响应头发出前抛出 `LifecycleError`。
+- 最后一块交给业务之前，框架就解除对输入的限时。只看前几块时，及时调用 `await source.aclose()`，即使从未开始迭代也可以归还。单独的 `break` 无法保证这一步。
+- 借用期间只有业务能读取上传。若它一直等别的事件，框架也无法同时读到断开消息。截止时按 `TimeoutError` 取消发送并等待清理。响应头发出后无法再发送另一条错误响应。阻塞代码仍需配合取消。
+- 普通上传、已读完的输入、缓存重放、字节响应、`HEAD` 和无正文状态都不要求额外预算。使用 `Expect: 100-continue` 的客户端可能在等待服务器允许上传，需要时可在返回前先读一块。
+
 ## 表单与上传
 
 安装 `canary-framework[app]` 即可解析 URL 编码表单和 multipart 表单。

@@ -11,7 +11,7 @@ import httpx
 import pytest
 import uvicorn
 
-from canary_framework import Canary, LifecycleError, dep, init, start, stop
+from canary_framework import Canary, LifecycleError, dep, entry_of, init, start, stop
 from canary_framework.test import running
 from canary_framework.web.asgi.server import Server
 
@@ -177,22 +177,23 @@ async def test_a_port_in_use_fails_the_start_and_reclaims_what_started() -> None
     assert events == ["db start", "db stop"]
 
 
-async def test_it_can_be_restarted() -> None:
+async def test_it_cannot_be_restarted() -> None:
     server = Hello()
-    for _ in range(2):
-        async with server, httpx.AsyncClient() as client:
-            assert (await client.get(_url(server))).text == "hello /"
+    async with server, httpx.AsyncClient() as client:
+        assert (await client.get(_url(server))).text == "hello /"
+    with pytest.raises(LifecycleError):
+        await server.start()
 
 
-async def test_a_port_given_by_the_system_is_asked_for_again_on_restart() -> None:
-    """``port = 0`` 的服务器停止后还原成 0：重启不会去绑上次分到、可能已被占用的端口。"""
+async def test_a_port_given_by_the_system_is_asked_for_for_a_fresh_root() -> None:
+    """``port = 0`` 的服务器停止后还原成 0：新实例不会去绑上次分到、可能已被占用的端口。"""
     server = Hello()
     async with server:
         first = server.port
         assert first != 0
     assert server.port == 0
     with socket.create_server(("127.0.0.1", first)):  # 上次的端口被别人占了
-        async with server, httpx.AsyncClient() as client:
+        async with Hello() as server, httpx.AsyncClient() as client:
             assert server.port not in (0, first)
             assert (await client.get(_url(server))).text == "hello /"
     assert server.port == 0
@@ -263,3 +264,93 @@ async def test_a_crash_while_starting_is_raised_as_it_is(monkeypatch: pytest.Mon
         async with Hello():
             raise AssertionError("unreachable")
     assert events == ["db start", "db stop"]
+
+
+async def test_plain_asgi_has_an_isolated_execution_until_the_response_finishes() -> None:
+    from canary_framework import Context, Key
+
+    key = Key[str]()
+    completed: list[str] = []
+
+    async def plain(
+        scope: _Message,
+        receive: Callable[[], Awaitable[_Message]],
+        send: Callable[[_Message], Awaitable[None]],
+    ) -> None:
+        ctx = Context.current()
+        assert ctx is not None and ctx.get(key) is None
+        ctx.bind(key, scope["path"])
+        await hello(scope, receive, send)
+        completed.append(scope["path"])
+
+    class External(Server):
+        port = 0
+
+        @init
+        def mount(self) -> None:
+            self.app = plain
+
+    async with running(External) as server, httpx.AsyncClient() as client:
+        for index in range(2):
+            assert (await client.get(_url(server, f"/{index}"))).status_code == 200
+    assert completed == ["/0", "/1"]
+
+
+async def test_server_exit_during_registration_rolls_back_the_dependent() -> None:
+    class Once(Hello, limit_max_requests=1): ...
+
+    class Registration(Canary):
+        server = dep(Once)
+
+        @start
+        async def register(self) -> None:
+            entry = entry_of(self.server)
+            assert not entry.done()
+            async with httpx.AsyncClient(trust_env=False) as client:
+                assert (await client.get(_url(self.server))).status_code == 200
+            await asyncio.wait_for(entry.wait(), 3)
+            events.append("published")
+
+        @stop
+        def withdraw(self) -> None:
+            events.append("withdrawn")
+
+    with pytest.raises(LifecycleError, match="ended during startup"):
+        async with Registration():
+            pytest.fail("the listener already exited")
+    assert events == ["db start", "listening", "published", "withdrawn", "db stop"]
+
+
+@pytest.mark.parametrize("observe", [True, False])
+async def test_failed_listener_is_reported_once(
+    monkeypatch: pytest.MonkeyPatch, observe: bool
+) -> None:
+    failure = ValueError("lost listener")
+    trigger = asyncio.Event()
+
+    async def crash(self: Any, sockets: object = None) -> None:
+        self.ready.set()
+        await trigger.wait()
+        raise failure
+
+    monkeypatch.setattr(uvicorn.Server, "serve", crash)
+    server = Hello()
+
+    async def run() -> None:
+        async with server:
+            trigger.set()
+            if observe:
+                await entry_of(server).wait()
+            else:
+                assert server._serving is not None
+                await asyncio.wait([server._serving])
+
+    with pytest.raises(ValueError if observe else ExceptionGroup) as raised:
+        await run()
+    if observe:
+        assert raised.value is failure
+    else:
+        assert isinstance(raised.value, ExceptionGroup)
+        assert raised.value.exceptions == (failure,)
+    assert server.port == 0
+    assert events == ["db start", "listening", "db stop"]

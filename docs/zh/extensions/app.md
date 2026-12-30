@@ -9,12 +9,15 @@ lab: request
 
 ```bash
 pip install "canary-framework[app]"        # 只要应用
-pip install "canary-framework[web]"        # 应用 + 本框架的服务器单元
+pip install "canary-framework[web]"        # 应用和服务器单元
 ```
 
 连接池、客户端等长寿命单元用 `dep()` 声明。每个请求及 WebSocket 连接独有的资源用
 [`Inject`](injection.md) 获取。`[app]` 包含[文件上传](http.md)、[中间件与拦截器](middleware.md)、
 [OpenAPI](openapi.md) 和[可观测性](observability.md)。
+
+如果处理请求时还要访问其他服务，用 `dep()` 声明 [Cloud 客户端](client.md#gateway)。
+应用负责接收请求，客户端负责发起调用。两者共用本次执行的 `Context`，各自管理自己的资源。
 
 ## 一个请求会经过哪些检查？ {#trace}
 
@@ -223,6 +226,25 @@ class Readers(Router):
 - 查询、请求头、表单可用 `list[T]` 接收重复值。`File()` 配合 `UploadFile` 或 `list[UploadFile]`，文件由请求关闭。见 [HTTP](http.md)。
 - `Body()` 读取整个 JSON 请求体，`bytes` 读取原始字节。没有注解的 `body` 接受任意 JSON。一个接口连同所有提供者最多声明一个请求体，不能与表单混用。
 - WebSocket 握手支持路径、查询、请求头与 Cookie。
+
+非空 JSON 请求体接受 `application/json` 和 `application/…+json`，可以带 `charset` 等参数。
+省略 `Content-Type` 时仍按 JSON 解析。显式指定其他类型或重复该头时返回 415。
+原始 `bytes` 不受此限制。空请求体按缺少输入处理。
+
+### 省略参数时，谁创建默认值
+
+输入缺省时，Canary 省略对应关键字，由 Python 使用函数默认值。Python 在定义函数时创建默认值，
+两个请求可能修改同一个列表。HTTP、WebSocket 和提供者的外部参数直接引用 `list`、`dict`、
+`set` 或 `bytearray` 默认值时，应用会在装配时报 `DeclarationError`，通过变量引用也一样。
+
+| 需求 | 写法 |
+| --- | --- |
+| 只读的重复查询参数 | `tag: tuple[str, ...] = ()` |
+| 请求内要修改列表 | `tag: list[str] | None = None`，函数内创建列表或复制输入 |
+| 本次请求内共享状态 | [Inject](injection.md) 或 `Context` |
+| Pydantic 模型字段 | `Field(default_factory=list)` |
+
+检查只看直接声明的默认值。嵌套对象和自定义实例的共享由应用负责。
 
 校验失败应答 422，一次报告全部出错的形参：
 

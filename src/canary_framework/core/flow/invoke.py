@@ -9,12 +9,23 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable
 
+from canary_framework.core.flow.entry import Entry, Running
+from canary_framework.core.flow.scope import Scope
+from canary_framework.core.meta.phase import Phase
 
-async def invoke(hook: Callable[[], object]) -> None:
+
+async def invoke(hook: Callable[[], object], scope: Scope, key: type, phase: Phase) -> None:
     """Run *hook*, awaiting the result when it is awaitable.
 
     调用 *hook*，返回值可等待时 ``await`` 它。
     """
     result = hook()
     if inspect.isawaitable(result):
-        await result
+        result = await result
+    if not isinstance(result, Running):
+        return
+    task = await result._claim(paired=phase.leave is not None)
+    entries = scope._entries.setdefault(key, {})
+    if phase not in entries:
+        entries[phase] = Entry()
+    entries[phase]._tasks[task] = False

@@ -17,6 +17,7 @@ from canary_framework.web.asgi.app import (
     Header,
     Inject,
     OpenAPI,
+    Query,
     Request,
     Response,
     Router,
@@ -343,3 +344,177 @@ async def test_wire_inputs_are_flattened_and_form_files_share_one_body() -> None
     form = save["requestBody"]["content"]["multipart/form-data"]["schema"]
     assert form["required"] == ["name", "image"]
     assert form["properties"]["image"] == {"type": "string", "format": "binary"}
+
+
+class Entry(BaseModel):
+    name: str | None = None
+
+
+async def test_optional_returns_describe_empty_messages_and_preserve_nested_nulls() -> None:
+    class Catalog(OpenAPI):
+        @get("/find", validate_response=True)
+        @operation(responses={200: "Found", 204: "Missing"})
+        async def find(self, found: bool = False) -> Entry | None:
+            return Entry() if found else None
+
+        @post("/later", status=202)
+        async def later(
+            self, found: bool = False
+        ) -> Annotated[Entry | int | None, Field(title="Result")]:
+            return 1 if found else None
+
+        @get("/null")
+        @operation(
+            responses={
+                200: {
+                    "description": "Null",
+                    "content": {"application/json": {"schema": {"type": "null"}}},
+                }
+            }
+        )
+        async def null(self) -> Response:
+            return Response.json(None)
+
+        @post("/empty", status=202)
+        async def empty(self) -> None: ...
+
+    async with (
+        Catalog() as app,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        doc = (await client.get("/openapi.json")).json()
+        paths = doc["paths"]
+        find = paths["/find"]["get"]["responses"]
+        assert find["204"] == {"description": "Missing"}
+        assert find["200"]["description"] == "Found"
+        assert {"type": "null"} in model(doc, find["200"])["properties"]["name"]["anyOf"]
+        absent = await client.get("/find")
+        assert absent.status_code == 204 and absent.content == b""
+        assert (await client.get("/find?found=true")).json() == {"name": None}
+        later = paths["/later"]["post"]["responses"]
+        assert "204" not in later and "empty" in later["202"]["description"]
+        result = later["202"]["content"]["application/json"]["schema"]
+        assert result["title"] == "Result" and len(result["anyOf"]) == 2
+        assert {"type": "null"} not in result["anyOf"]
+        absent = await client.post("/later")
+        assert absent.status_code == 202 and absent.content == b""
+        assert (await client.post("/later?found=true")).json() == 1
+        assert paths["/empty"]["post"]["responses"] == {"202": {"description": "Accepted"}}
+        assert (await client.get("/null")).content == b"null"
+        assert paths["/null"]["get"]["responses"]["200"]["content"]["application/json"][
+            "schema"
+        ] == {"type": "null"}
+
+
+def bounded(upper: Annotated[int, Query("limit"), Field(le=3, description="Page size")]) -> int:
+    return upper
+
+
+def indirect(value: Annotated[int, Inject(bounded)]) -> int:
+    return value
+
+
+async def test_intersect_shared_wire_constraints_and_visit_each_provider_once() -> None:
+    class Search(OpenAPI):
+        @get("/search")
+        async def search(
+            self,
+            left: Annotated[int, Inject(indirect)],
+            right: Annotated[int, Inject(bounded)],
+            lower: Annotated[int, Query("limit"), Field(ge=1, examples=[2])] = 2,
+        ) -> int:
+            return lower
+
+    async with (
+        Search() as app,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        (param,) = (await client.get("/openapi.json")).json()["paths"]["/search"]["get"][
+            "parameters"
+        ]
+        assert param["name"] == "limit" and param["required"] is True
+        assert param["description"] == "Page size" and "default" not in param["schema"]
+        lower, upper = param["schema"]["allOf"]
+        assert lower["minimum"] == 1 and lower["examples"] == [2] and upper["maximum"] == 3
+        assert [(await client.get(f"/search?limit={n}")).status_code for n in range(5)] == [
+            422,
+            200,
+            200,
+            200,
+            422,
+        ]
+        assert (await client.get("/search")).status_code == 422
+
+
+async def test_local_descriptions_examples_and_defaults_are_not_global() -> None:
+    class Typed(OpenAPI):
+        max_body_size = 1024
+
+        @post("/one", status=201)
+        @operation(responses={201: "Created", 415: "Use JSON"})
+        async def one(
+            self,
+            body: Annotated[Entry, Field(description="First", examples=[{"name": "Ada"}])],
+            a: Annotated[int, Header("X-Size")] = 1,
+            b: Annotated[int, Header("x-size")] = 2,
+        ) -> Entry:
+            return body
+
+        @post("/two")
+        async def two(self, body: Annotated[Entry, Field(description="Second")]) -> None: ...
+
+    async with Typed() as app:
+        doc = app.build_document()
+        one = doc["paths"]["/one"]["post"]
+        (size,) = one["parameters"]
+        assert size["name"] == "x-size" and size["schema"] == {"type": "integer"}
+        assert one["requestBody"]["description"] == "First"
+        assert one["requestBody"]["content"]["application/json"]["schema"]["examples"] == [
+            {"name": "Ada"}
+        ]
+        assert "413" in one["responses"] and "422" in one["responses"]
+        assert one["responses"]["201"]["description"] == "Created"
+        assert model(doc, one["responses"]["201"])["title"] == "Entry"
+        assert one["responses"]["415"] == {"description": "Use JSON"}
+        two = doc["paths"]["/two"]["post"]["requestBody"]
+        assert (
+            two["description"] == "Second"
+            and "examples" not in two["content"]["application/json"]["schema"]
+        )
+        assert "description" not in model(doc, two)
+
+
+async def test_incompatible_wire_interpretations_fail_only_at_export() -> None:
+    class Different(App):
+        @get("/search")
+        async def search(
+            self,
+            items: Annotated[list[int], Query("limit")],
+            right: Annotated[int, Inject(bounded)],
+        ) -> None: ...
+
+    async with Different() as app:
+        with pytest.raises(DeclarationError, match=r"query.*limit.*search.items.*bounded.upper"):
+            openapi(app.endpoints, "Test")
+
+
+async def test_generated_operation_ids_skip_reserved_suffixes_and_continue_in_order() -> None:
+    class Api(App):
+        @get("/reserved")
+        @operation(operation_id="read_2")
+        async def reserved(self) -> None: ...
+
+        @get("/third")
+        @get("/second")
+        @get("/first")
+        async def read(self) -> None: ...
+
+    Api.read.__qualname__ = "read"
+    async with Api() as app:
+        paths = openapi(app.endpoints, "Docs")["paths"]
+    assert [item["get"]["operationId"] for item in paths.values()] == [
+        "read_2",
+        "read",
+        "read_3",
+        "read_4",
+    ]

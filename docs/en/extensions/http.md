@@ -53,6 +53,65 @@ and you can afford to cache the whole body.
 - A stream is single-use. Calling `body()` first makes the bytes replayable. Reading raw bytes after consuming the stream or parsing a form raises `RuntimeError`.
 - A client leaving before the last chunk raises `ClientDisconnect`. The application ends the exchange without treating the partial body as complete.
 
+## Reading an upload while sending a response
+
+When the handler returns, Canary cannot predict whether a response generator will ever
+read the upload. By default, `request.stream()` grants access through the end of `call`.
+During a streaming response Canary discards unread chunks to observe a disconnect even
+mid-upload. Discarded bytes count toward the size limit. Monitoring stops as soon as the
+response finishes.
+
+If the response depends on more input, obtain an iterator with `scope="request"` before
+returning. This reserves the only reader immediately. I/O starts on the first iteration.
+If you previously called `request.stream()` inside `convert()`, move that call outside.
+
+<!-- verify -->
+```python title="preview.py"
+import asyncio
+
+import httpx
+
+from canary_framework.web.asgi.app import App, Request, Response, post
+
+
+class Imports(App):
+    budget = 30
+
+    @post("/preview")
+    async def preview(self, request: Request) -> Response:
+        source = request.stream(scope="request")
+
+        async def convert():
+            try:
+                async for chunk in source:
+                    yield chunk.upper()
+            finally:
+                await source.aclose()
+
+        return Response(convert(), media_type="application/octet-stream")
+
+
+async def main():
+    async with Imports() as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/preview", content=b"canary")
+            print(response.status_code, response.content)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```text title="python preview.py"
+200 b'CANARY'
+```
+
+- Give unread input crossing the end of `call` a finite `App.budget` or an inherited [execution budget](client.md). The 30 seconds here start when the request begins. A missing deadline raises `LifecycleError` before headers go out.
+- The last chunk releases the input deadline before the application sees it. If you only need the first few chunks, call `await source.aclose()` promptly. This works even before iteration starts. A `break` alone cannot guarantee release.
+- Only the borrower can read the upload. While it waits for another event, Canary cannot simultaneously read a disconnect. Expiry cancels transmission with `TimeoutError` and waits for cleanup. Once headers go out, a second error response is impossible. Cancellation still requires cooperation from the producer.
+- Ordinary uploads, completed reads, cached replays, byte responses, `HEAD` and bodyless statuses need no extra budget. A client using `Expect: 100-continue` may wait for permission to upload. Read the first chunk before returning if needed.
+
 ## Forms and uploads
 
 Install `canary-framework[app]` to parse both URL-encoded and multipart forms.

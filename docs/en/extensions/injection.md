@@ -4,6 +4,12 @@ Use `dep()` for shared application units. Give each request its own data by mark
 parameters with `Annotated[T, Inject(provider)]`. For WebSocket endpoints, one connection
 shares the results of its providers across all messages.
 
+Import `Context` from `canary_framework` and declare `ctx: Context` on a handler or provider.
+OpenAPI omits this parameter. A handler receives `call`. A provider receives its declared
+lifetime, defaulting to `request`. `Context.current()` always points to the innermost execution.
+To keep a resource through transmission, use the request provider's `await ctx.enter(...)`
+or `await request.enter(...)`. Both use [execution contexts](../context.md).
+
 ## Providers and their inputs
 
 Both the endpoint and `greeting` need the language. Send two requests and count the calls to `Language`. Run `pip install "canary-framework[app]" httpx` for this example.
@@ -83,9 +89,20 @@ resolve postponed annotations.
 
 ## When resources are released
 
-Providers may return sync or async context managers, or yield a value exactly once. Each scope
-releases resources in reverse acquisition order. A provider returning a `Canary` instance
-directly leaves its lifetime under the control of the application graph.
+An ordinary `return` passes a value. A shared client or pool stays with its owner even when it
+implements `__aenter__`. For a request resource, yield once or register it in an async provider.
+
+```python
+from canary_framework import Context
+
+
+async def connection(ctx: Context):
+    return await ctx.enter(pool.borrow())
+```
+
+Even a manager returning itself enters and exits exactly once. Each scope releases resources
+in reverse order. For a single-yield provider, use the generator function directly without
+`@contextmanager` or `@asynccontextmanager`.
 
 | Declaration | Exit | Use for |
 |---|---|---|

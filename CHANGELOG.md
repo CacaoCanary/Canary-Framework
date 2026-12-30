@@ -4,11 +4,90 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-30
+
+### Breaking changes / 破坏性变更
+
+- Each graph has one root and each instance has one lifetime. Recreate roots and doubles after shutdown,
+  failed startup or cancellation. Driving an attached child raises `LifecycleError`.
+  一个根统一驱动整张图。停机、启动失败或取消后重新构造根与替身，子单元独立启停会抛出 `LifecycleError`。
+- The public `enter` and `leave` functions are removed. Declare `target=phase` on a unit.
+  The graph validates phase identities and targets before hooks run, then unwinds automatically.
+  删除公开的 `enter`、`leave`。单元用 `target` 声明就绪阶段，初始化前校验阶段身份和目标，退出时自动配对回收。
+- `scope_of(root)` and `dep(T)` replace `Scope.adopt` and `Scope.instance`. The plan rejects
+  unreachable replacements before taking ownership. Only the scheduler constructs dependencies.
+  移除 `Scope.adopt` 和 `Scope.instance`。仅调度器构造依赖，接管替身前校验整张图的可达性。
+- `Inject` passes returned values through. Use a single `yield` or explicit `ctx.enter` for cleanup.
+  注入提供者的 `return` 只传值。需要回收时使用单次 `yield` 或显式 `ctx.enter`。
+- `call_next` is valid only in its middleware task until the layer exits. Compiled `Endpoint` and `Param` fields are frozen.
+  `call_next` 只在当前中间件任务和调用期间有效。编译后的 `Endpoint` 和 `Param` 字段只读。
+- This transition skips the advance warning release. See the [migration guide](https://cacaocanary.github.io/Canary-Framework/whats-new/).
+  本次兼容性例外不设提前告警版本，详见 [1.x → 2.0 迁移指南](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)。
+
+### Fixed
+
+- `Running` rejects a second owner. Readiness probes hold the root until checks actually finish.
+  Shutdown failures without a remaining waiter reach the event loop's exception handler.
+  `Running` 拒绝重复接管。就绪检查实际结束后才允许根回收。无人等待的停机错误交给事件循环的异常处理器。
+- Shutdown waits for in-flight acquisition and releases each shared dependency once after all users.
+  The scheduler checks ongoing work across stage barriers and closes admission permanently on shutdown.
+  停机等待在途获取结束，共享依赖在所有使用者退出后只释放一次。跨阶段检查持续工作，开始停机后永久关闭准入。
+
+### Added
+
+- `Running` lets a phase hand over ongoing work once ready. `entry_of(unit)` exposes that
+  round's completion, including the ASGI server's listener.
+  进入钩子可在就绪后用 `Running` 交出持续工作。`entry_of(unit)` 可观察本轮工作的结束，
+  包括 ASGI 服务器监听任务的退出。
+
+- Execution budgets give `Context` an inherited deadline without scheduling cancellation.
+  核心支持执行预算，子执行只能收紧父截止时间，到期不会自动取消任务。
+
+- `cloud.client.Client` manages an HTTPX pool, isolates cookies and supports opt-in request ID
+  and remaining budget propagation. Web and Cloud share the core `REQUEST_ID` key.
+  `cloud.client.Client` 管理 HTTPX 连接池，隔离 Cookie，按服务选择是否传播请求标识与剩余预算。
+  Web 和 Cloud 共用核心的 `REQUEST_ID` 键。
+
+- `Context` and `Key` give one execution its own bindings and borrowed resources. Shutdown
+  waits for active executions to return their resources before stopping the unit.
+  核心新增 `Context` 和 `Key`，每次执行独立保存绑定与借用的资源。停机先等在途执行归还资源，再停止单元。
+
 ### Changed
 
-- The bilingual guides now include interactive lifecycle, startup timing and HTTP diagrams,
-  plus runnable examples with tested output.
-  中英文文档新增生命周期、启动耗时和 HTTP 请求交互图，完整示例附有经测试验证的运行结果。
+- Obtain `request.stream(scope="request")` before returning a response that needs live input.
+  Unfinished uploads crossing the call boundary need a finite execution budget. Ordinary
+  streaming responses can now observe disconnects during partial uploads.
+  流式响应需要继续读取上传时，请在返回前取得 `request.stream(scope="request")`。
+  未读完的跨阶段输入需要有限预算。普通流式响应现在能在上传中途断开时回收资源。
+
+- HTTP, WebSocket and provider inputs reject direct mutable container defaults at assembly.
+  Nonempty JSON bodies with an incompatible or repeated Content-Type return 415.
+  HTTP、WebSocket 和提供者的外部参数在装配时拒绝直接使用常见可变容器作为默认值。
+  非空 JSON 请求体显式指定错误或重复的媒体类型时返回 415。
+
+- OpenAPI preserves shared field constraints and typed response content, distinguishes
+  empty bodies from JSON null, and serves its built-in routes under `App.path`.
+  OpenAPI 合并同名字段约束，补充文字说明时保留响应模型，区分空正文与 JSON null。
+  内置文档路由跟随 `App.path`。
+
+- HTTP routes with no arguments or middleware can defer allocating the request. On the
+  default h11 path, Server coalesces short writes and reuses each connection's idle timer.
+  Explicit HTTP protocol choices are preserved.
+  无参数且无中间件的异步接口可按需创建请求对象。默认 h11 路径合并短写入、复用每条连接的
+  空闲计时器。显式选择的 HTTP 协议实现保持原样。
+
+- Install `[cloud]` for HTTPX and `[web]` for the ASGI app and server. Use `[web,cloud]` for both.
+  `[all]` includes Cloud. The `server` extra directly requires h11 0.16 or later.
+  `[cloud]` 单独安装 HTTPX，`[web]` 安装 ASGI 应用和服务器。两者可组合为 `[web,cloud]`。
+  `[all]` 包含 Cloud。`server` 直接声明 h11 0.16 及以上版本。
+
+- HTTP and WebSocket handlers, providers and monitoring now share the core execution
+  model. The lifecycle snapshot reports active contexts and draining units.
+  HTTP、WebSocket、请求注入与监控共用内核的执行上下文。生命周期快照展示在途执行数和停机等待状态。
+
+- The redesigned [guides](https://cacaocanary.github.io/Canary-Framework/) trace resource lifetimes
+  and request IDs across service calls. Run the worker and gateway examples without a network.
+  [中英文文档](https://cacaocanary.github.io/Canary-Framework/zh/)更新首页与阅读界面，新增请求标识交互图和可离线运行的后台任务、网关示例。
 
 ### Removed
 

@@ -4,6 +4,11 @@
 `Annotated[T, Inject(provider)]` 指定谁来提供它。并发请求各自拿到自己的值。WebSocket
 接口以整条连接为单位，共享同一批提供者的结果直到连接结束。
 
+接口或提供者可以直接声明 `ctx: Context`，从 `canary_framework` 导入。这个形参不会出现在
+OpenAPI 中。接口拿到 `call`，提供者拿到它声明的作用域，默认是 `request`。
+`Context.current()` 始终指向当前最内层，因此提供者要把资源留到发送结束时，使用传入的
+`ctx.enter()` 或 `request.enter()`。两者都由[执行上下文](../context.md)回收。
+
 ## 提供者与依赖关系
 
 接口和 `greeting` 都要读取语言。连发两次请求，数一数 `Language` 实际调用几次。运行这个例子需要 `pip install "canary-framework[app]" httpx`。
@@ -79,8 +84,19 @@ Hello, Ada
 
 ## 回收时机
 
-提供者可以返回同步或异步上下文管理器，也可以自己用一次 `yield` 提供值。每个作用域内
-后获取的资源先回收。提供者直接返回一个 `Canary` 实例时，单元的生命周期仍由应用图负责。
+普通 `return` 只传值。返回共享的客户端或池时，即使它有 `__aenter__`，请求也不会进入或关闭它。
+需要随请求归还的资源，可以用一次 `yield` 提供，或在异步提供者中显式登记。
+
+```python
+from canary_framework import Context
+
+
+async def connection(ctx: Context):
+    return await ctx.enter(pool.borrow())
+```
+
+即使管理器返回自身，也只进入、退出各一次。每个作用域内后获取的资源先回收。
+提供者本身使用 `yield` 时，直接写生成器函数，去掉 `@contextmanager` 或 `@asynccontextmanager`。
 
 | 声明 | 何时退出 | 适合的资源 |
 |---|---|---|

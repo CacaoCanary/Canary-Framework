@@ -10,12 +10,16 @@ application side of the ASGI protocol and uses Pydantic and python-multipart.
 
 ```bash
 pip install "canary-framework[app]"        # the application only
-pip install "canary-framework[web]"        # the application + this framework's server unit
+pip install "canary-framework[web]"        # application and server
 ```
 
 Use `dep()` for application units and [`Inject`](injection.md) for resources owned by one request
 or WebSocket connection. The `[app]` extra includes [file uploads](http.md),
 [middleware and guards](middleware.md), [OpenAPI](openapi.md) and [observability](observability.md).
+
+To call another service from a handler, declare a [Cloud client](client.md#gateway)
+with `dep()`. The app receives requests and the client sends them. Both use the current
+`Context` and manage their own resources.
 
 ## Which check runs first? {#trace}
 
@@ -239,6 +243,27 @@ class Readers(Router):
 - `Body()` reads the entire JSON body or raw data for `bytes`. An unannotated `body` accepts
   any JSON. An endpoint and all its providers can declare one body or any number of form fields.
 - WebSocket handshakes accept path, query, header and cookie inputs.
+
+Nonempty JSON bodies accept `application/json` and `application/…+json` with optional media
+parameters. An absent `Content-Type` still allows JSON parsing. A different explicit type or
+multiple values give 415. Raw `bytes` are unrestricted. An empty body counts as missing.
+
+### Who creates a default value
+
+Canary omits a missing optional keyword. Python creates function defaults at definition time,
+so two requests could mutate the same list. During assembly Canary raises `DeclarationError`
+for direct `list`, `dict`, `set` and `bytearray` defaults on external HTTP, WebSocket and
+provider inputs, even through a variable.
+
+| Need | Declaration |
+| --- | --- |
+| Read-only repeated query parameters | `tag: tuple[str, ...] = ()` |
+| A mutable list for this call | `tag: list[str] | None = None`, then create a list or copy the input inside the function |
+| State shared during one request | [Inject](injection.md) or `Context` |
+| A Pydantic model field | `Field(default_factory=list)` |
+
+The check looks only at direct defaults. Applications control sharing inside nested objects
+and custom instances.
 
 A failed validation is answered with 422, reporting every failed parameter at once:
 

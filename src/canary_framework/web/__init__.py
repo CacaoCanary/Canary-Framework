@@ -1,4 +1,16 @@
-"""Web: serving requests from units.
+"""Inbound HTTP metadata. Importing this layer needs only the core."""
 
-Web。目前只有一种协议：``canary_framework.web.asgi``。
-"""
+from canary_framework.core import REQUEST_ID, Context
+
+BUDGET_HEADER = "X-Canary-Budget-Ms"
+# 线上只接受有限长度的无符号十进制毫秒数，发送方对更大的预算向下截断。
+MAX_BUDGET_MS = 999_999_999_999_999
+
+
+def request_id() -> str | None:
+    """Return the current request ID, or None outside an identified execution."""
+    ctx = Context.current()
+    return ctx.get(REQUEST_ID) if ctx is not None else None
+
+
+__all__ = ["BUDGET_HEADER", "MAX_BUDGET_MS", "REQUEST_ID", "request_id"]

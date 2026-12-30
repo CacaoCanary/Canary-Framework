@@ -117,7 +117,8 @@ Raise `HTTPError` yourself to set the status, detail or headers.
 
 Inside `Middleware.handle(request, call_next)`, `await call_next(request)` produces the downstream
 `Response`. Modify or replace it, or return a `Response` immediately to skip all remaining layers.
-Each layer may call the next step once, with the original request. Exceptions propagate outwards.
+Each layer may call the next step once in its own task, with the original connection.
+An unused step expires when the layer returns or raises. Exceptions propagate outwards.
 The application's `@error` and default handlers turn uncaught exceptions into HTTP responses.
 Use `try/finally` for cleanup that must also run on errors and cancellation.
 

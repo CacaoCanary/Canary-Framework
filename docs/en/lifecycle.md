@@ -22,7 +22,7 @@ A phase is the name of one pass. The framework ships three:
 from canary_framework import init, start, stop
 ```
 
-They are both the decorators that mark hooks and the arguments to `enter()` and `leave()`.
+Each phase doubles as a decorator. Import the same phase object wherever units share a stage.
 
 ```python
 class Database(Canary):
@@ -86,67 +86,108 @@ matching `@stop`.
 Calling `start()` without `init()` raises:
 
 ```
-LifecycleError: Config: @init has not run, call it before @start
+LifecycleError: @init has not run, call init() before start()
 ```
 
-It names the first unit along the dependencies whose `@init` has not run, which need not be
-the one you called.
+## Readiness and completion {#entry}
+
+A receiver expects one message. A sender can post as soon as the inbox exists. If the start hook
+waits for that message, a sender that depends on the receiver never gets to start.
+
+Return `Running(self.receive())` when the inbox is ready. Use `entry_of(receiver)` to observe completion. Notice when `closed` appears.
+
+<!-- verify -->
+```python title="entry.py"
+import asyncio
+
+from canary_framework import Canary, Running, entry_of, start, stop
+
+
+class Receiver(Canary):
+    @start
+    def open(self) -> Running:
+        self.inbox = asyncio.Queue()
+        return Running(self.receive())
+
+    async def receive(self) -> None:
+        print("received", await self.inbox.get())
+
+    @stop
+    def close(self) -> None:
+        print("closed")
+
+
+async def main():
+    receiver = Receiver()
+    await receiver.init()
+    await receiver.start()
+    entry = entry_of(receiver)
+    try:
+        print("ready, done?", entry.done())
+        receiver.inbox.put_nowait("hello")
+        await entry.wait()
+        print("done?", entry.done())
+    finally:
+        await receiver.stop()
+
+
+asyncio.run(main())
+```
+
+```text title="python entry.py"
+ready, done? False
+received hello
+done? True
+closed
+```
+
+| Milestone | What happened |
+|---|---|
+| `await receiver.start()` returns | The root has brought the entire graph to its target. |
+| `await entry.wait()` returns | Local work completed successfully. The unit still holds its resources. |
+| `await receiver.stop()` returns | The entire graph has released its resources. |
+
+A pool that simply opens connections in `@start` has an immediately completed entry. The pool
+remains usable. For ongoing work, finish the subscription or listener handshake before handing
+over a coroutine or an existing task. Only entry hooks with a matching leave phase can return `Running`.
+
+With `async with`, use `entry_of(receiver)` to get the same result. It covers this unit's own tasks.
+If the root simply declares `receiver = dep(Receiver)`, use `await entry_of(root.receiver).wait()`
+to observe the receiver. The [server entry point](extensions/server.md#process) waits for a
+signal or the listener to exit.
+
+**Who is affected when one task exits?** Several hooks on the same unit can return `Running`.
+Once any one ends, the unit stops admitting new contexts. Existing work can finish.
+`wait()` waits for all local tasks. A direct dependent still starting checks again after its hooks
+and rolls back if that work ended. Each stage barrier checks all work handed over so far. Once the graph is ready, the host decides how to respond to a task ending.
+
+**How does shutdown work?** The unit waits for active contexts to drain. Leave hooks can request
+a graceful shutdown and wait for acknowledgement. The core then cancels and joins any remaining
+tasks before releasing dependencies. Use a separate `Context(receiver)` per message. Holding one
+for the listener's whole lifetime can leave the stop hook waiting on the listener itself.
 
 ## Stopping
 
-A unit holds what `@start` acquired from the moment its `@start` **begins**, not when it
-completes — so a unit that fails halfway is reclaimed too.
+Only the root may stop the graph. A unit takes responsibility for cleanup before its first entry hook.
+Shutdown seals admission, waits for in-flight acquisition and releases stages in reverse order.
+Within a stage, consumers release before their dependencies. Existing contexts keep their dependencies
+alive. Concurrent stops share cleanup. Stopping again is safe.
 
-`stop()` is the single reclamation path. It stops the unit unless something still uses it, then
-tries each of its dependencies the same way:
-
-| When called | Behaviour |
+| When | Outcome |
 |---|---|
-| Never started | Nothing to stop; its dependencies are still tried |
-| Only `init()` ran | Nothing entered `@start`, no-op |
-| After a normal start | Stops the unit, then the dependencies nothing else uses |
-| Still in use — a dependent is starting, running or stopping | Skips the unit, no error; its dependencies are still tried |
-| `start()` still running | Waits for it to finish, then decides |
-| Called again | Nothing left, no-op |
+| Before or just after initialization | End the instance without running `@stop` |
+| During registration | Wait for acquisition, unregister, then release lower stages |
+| Already finished | Run no more hooks |
+| Called on a child or from a hook waiting for itself | Raise `LifecycleError` |
 
-A dependency shared by several units stops once the last of them has stopped. See
-[Units › `stop()` is a unit action](canary.md#stop-is-a-unit-action) for examples.
+If the last task awaiting `stop()` is cancelled, draining continues. The loop exception
+handler receives any subsequent shutdown failures once. If waiters remain, they receive
+the errors instead. Later calls to `stop()` never replay old failures.
 
-Because `stop()` waits for an in-flight `start()`, do not call it from inside a `@start` hook of
-the same graph: it would wait for itself. To bound shutdown, wrap the call in `asyncio.timeout`.
+## Starting again {#starting-again}
 
-## Starting again
-
-Reclamation also undoes the record of `start` for each unit it reclaims, so a stopped graph
-can start again. `@init` has no reclamation phase, so its record stays and it does not run a
-second time:
-
-```python
-async with service:     # init, start, stop
-    ...
-async with service:     # start, stop
-    ...
-```
-
-So whatever must be given back on stop and acquired again on restart — connections, ports,
-background tasks — belongs in `@start` and `@stop`; `@init` is for what needs doing once per
-scope.
-
-A phase declared with `after=start` is undone along with `start`, and has to be entered
-again after the restart. Only the record is undone: `stop()` does not run that phase's own
-leave hooks. To run them, `leave()` the phase before `stop()`; see
-[Patterns › Shutting down in two steps](patterns.md#two-step-shutdown).
-
-A failed `start()` has already released what it acquired (see below), so retrying is simply
-calling it again. The units that attempt started have all been stopped, so the retry starts
-them again; a unit something else still uses was not reclaimed and is not run twice:
-
-```python
-try:
-    await service.start()
-except ConnectionError:
-    await service.start()    # the failed attempt already cleaned up after itself
-```
+Each instance runs once. After shutdown, startup failure or cancellation, construct a new root and
+fresh replacements. See [startup retries](patterns.md).
 
 ## Failure
 
@@ -204,73 +245,39 @@ cache: released
 caller: offline
 ```
 
-The cache entered its startup hook, so it must release the buffer. The service was waiting
-and never reached its own startup hook. Its stop hook is skipped. By the time the caller
-sees `ConnectionError`, cleanup is complete. This is where a retry can begin.
+`Cache` began acquisition while `Service` was still waiting. Only the cache needs matching cleanup.
+Independent branches may finish acquiring resources before the graph unwinds. Cancelling startup cancels
+unfinished entry tasks.
 
-**Startup failure.** `start()` cleans up after itself:
+A failure reached by multiple paths is reported once. A single startup failure propagates directly.
+Multiple failures form an exception group. Rollback errors become notes on the original failure.
+During normal shutdown, cleanup continues after a failed hook and raises an `ExceptionGroup` at the end.
 
-- a unit whose `@start` raises runs its own `@stop` at once;
-- units that depend on it do not start, and release the dependencies they were waiting on;
-- units starting alongside it are not cancelled — they finish, then are released if nothing
-  else uses them.
+## Custom phases {#custom-phases}
 
-When `start()` raises, everything it brought up has been stopped, except what other running
-units still use. With `X → A, B`, `A → C`, `B → C` and `B` failing:
-
-```
-C.start → A.start → B.start ✗ → B.stop → A.stop → C.stop → start() raises B's error
-```
-
-Errors raised by `@stop` during this rollback are attached as notes on the original exception.
-If the caller cancels `start()`, the same rollback runs before the cancellation propagates; a
-cancellation cannot carry `@stop` errors, so they go to the event loop's exception handler.
-
-**Several units failing at once.** A failure does not cancel other units. When several fail,
-the failures are combined into one `ExceptionGroup`; a lone failure is re-raised as-is, and one
-failure reached through several paths is reported once.
-
-**Reclamation failure.** One failing `@stop` does not abort the pass; the remaining units are
-reclaimed and everything is raised at the end as one `ExceptionGroup`, even for a single error:
-
-```
-ExceptionGroup: 1 error(s) while leaving @start
-  RuntimeError: could not close
-    raised by Database.close
-```
-
-## Custom phases
-
-`Phase` is public, and adding a phase requires no registration. `Canary`'s methods are thin
-wrappers over two functions — `unit.start()` is `enter(unit, start)`, `unit.stop()` is
-`leave(unit, start)` — so a phase of your own uses them directly:
+A process can publish its address after startup and withdraw it before closing its listener.
 
 ```python
-from canary_framework import Phase, enter, init, leave
+from canary_framework import Canary, Phase, start
 
-rollback = Phase("rollback")
-migrate = Phase("migrate", after=init, leave=rollback)
-
-
-class Schema(Canary):
-    @migrate
-    async def apply(self) -> None: ...
-
-    @rollback
-    async def revert(self) -> None: ...
+withdraw = Phase("withdraw")
+publish = Phase("publish", after=start, leave=withdraw)
 
 
-await unit.init()
-await enter(unit, migrate)      # runs @migrate, dependencies first
-await leave(unit, migrate)      # runs @rollback, the unit first
+class Service(Canary, target=publish):
+    @publish
+    async def register(self): ...
+
+    @withdraw
+    async def unregister(self): ...
 ```
 
-`after` declares a predecessor: entering a phase whose predecessor has not been entered raises
-`LifecycleError` instead of silently skipping it.
+`target` declares a minimum readiness stage. Canary follows `after` to select the longest required chain.
+Each stage runs dependencies first and the entire stage finishes before the next one starts.
+Unrelated targets fail before the first hook. Hooks outside the chosen chain stay dormant.
+`leave` releases resources on both success and failure. Business code decides when to commit or compensate.
 
-`leave` names the phase whose hooks run when this one is left, exactly as `stop` for `start`:
-`leave()` runs them with the same rules as `stop()`, and a unit whose `@migrate` fails runs its
-`@rollback` at once.
+See the [nested daemon and drain example](patterns.md#two-step-shutdown).
 
 ## Hosting
 
@@ -279,7 +286,7 @@ The framework knows nothing about shells. When the host takes an async context m
 ```python
 @asynccontextmanager
 async def lifespan(_app):
-    async with service:
+    async with Service():
         yield
 ```
 

@@ -2,7 +2,7 @@
 # See https://pre-commit.com/hooks.html for more hooks
 #
 # 提示 / Tip: 运行 `uv run pre-commit autoupdate` 可将下面各 hook 的 rev
-# 更新到最新版本；这里的 rev 与 pyproject.toml 的工具版本保持一致。
+# 更新到最新版本。Ruff 和 mypy 由项目的 dev 安装项提供。
 
 default_language_version:
   python: python3.12
@@ -20,22 +20,22 @@ repos:
       - id: debug-statements
       - id: check-merge-conflict
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.15
+  # 和 CI 共用项目环境和 pyproject.toml，避免重复维护扩展包依赖。
+  - repo: local
     hooks:
       - id: ruff
-        args: [--fix]
+        name: Ruff lint
+        language: system
+        entry: uv run --no-sync ruff check --fix
+        types: [python]
       - id: ruff-format
-
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.15.0
-    hooks:
+        name: Ruff format
+        language: system
+        entry: uv run --no-sync ruff format
+        types: [python]
       - id: mypy
-        args: [--strict]
-        files: ^src/
-        # 让 mypy 能解析扩展包的第三方依赖。
-        additional_dependencies:
-          - pydantic>=2.7
-          - python-multipart>=0.0.20
-          - uvicorn>=0.52
-          - pydantic-settings>=2.15
+        name: Mypy strict
+        language: system
+        entry: uv run --no-sync mypy
+        pass_filenames: false
+        files: ^(src/|tests/|benchmarks/|pyproject[.]toml$)

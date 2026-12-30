@@ -35,6 +35,7 @@
 管理端点由 Monitor.management() 单独挂载。
 """
 
+from canary_framework.web import request_id
 from canary_framework.web.asgi.app.app import App
 from canary_framework.web.asgi.app.binding import Endpoint, Param
 from canary_framework.web.asgi.app.forms import FormData, UploadFile
@@ -51,7 +52,7 @@ from canary_framework.web.asgi.app.http import (
 )
 from canary_framework.web.asgi.app.injection import Inject
 from canary_framework.web.asgi.app.middleware import CallNext, Guard, Middleware, SocketNext, use
-from canary_framework.web.asgi.app.observability import Monitor, RequestEvent, request_id
+from canary_framework.web.asgi.app.observability import Monitor, RequestEvent
 from canary_framework.web.asgi.app.openapi import OpenAPI, operation
 from canary_framework.web.asgi.app.params import Body, Cookie, File, Form, Header, Path, Query
 from canary_framework.web.asgi.app.router import Router

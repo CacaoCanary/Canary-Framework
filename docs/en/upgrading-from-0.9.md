@@ -4,7 +4,7 @@
 compatible and there is no compatibility layer; this page lists what changed and how to migrate.
 Then read [What's New in 1.0](whats-new-1.0.md), [What's New in 1.1](whats-new-1.1.md),
 [What's New in 1.2](whats-new-1.2.md), [What's New in 1.3](whats-new-1.3.md)
-and [What's New in 1.4](whats-new.md) for what came after.
+and [What's New in 1.4](whats-new-1.4.md) for what came after.
 
 ## A unit is a base class
 

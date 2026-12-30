@@ -11,7 +11,7 @@ import httpx
 import pytest
 from websockets.asyncio.client import connect
 
-from canary_framework import Canary, DeclarationError, dep, init
+from canary_framework import Canary, Context, DeclarationError, Phase, dep, init, start
 from canary_framework.web.asgi.app import (
     App,
     Connection,
@@ -28,6 +28,7 @@ from canary_framework.web.asgi.app import (
     Request,
     RequestEvent,
     Response,
+    Router,
     UploadFile,
     WebSocket,
     error,
@@ -85,7 +86,10 @@ class Api(OpenAPI):
 
     @websocket("/teams/{id}")
     @use(Access)
-    async def join(self, socket: WebSocket, name: Annotated[str, Inject(Subscription)]) -> None:
+    async def join(
+        self, socket: WebSocket, ctx: Context, name: Annotated[str, Inject(Subscription)]
+    ) -> None:
+        assert ctx is Context.current() and request_id() == "chat"
         await socket.send(name)
 
     @post("/import")
@@ -100,6 +104,47 @@ class Api(OpenAPI):
 class Gateway(Server, access_log=False):
     api = dep(Api)
     port = 0
+
+
+async def test_custom_target_drains_a_live_websocket_before_releasing_the_app() -> None:
+    drained = Phase("drained")
+    serving = Phase("serving", after=start, leave=drained)
+    online = Phase("online", after=serving)
+    events: list[str] = []
+
+    class Chat(Router, prefix="/chat", target=online):
+        @online
+        def publish(self) -> None:
+            events.append("online")
+
+        @websocket("/stream")
+        async def stream(self, socket: WebSocket) -> None:
+            try:
+                await socket.send("ready")
+                await socket.receive()
+            finally:
+                events.append("disconnected")
+
+    class Room(App):
+        chat = dep(Chat)
+
+        @drained
+        def release(self) -> None:
+            events.append("released")
+
+    class Host(Server, target=serving, timeout_graceful_shutdown=1, lifespan="on"):
+        room = dep(Room)
+        port = 0
+
+    async with (
+        asyncio.timeout(4),
+        Host() as host,
+        connect(f"ws://127.0.0.1:{host.port}/chat/stream") as client,
+    ):
+        assert await client.recv() == "ready"
+        await host.stop()
+        await client.wait_closed()
+        assert events == ["online", "disconnected", "released"]
 
 
 async def test_guard_then_injection_then_stream_and_metrics_over_real_connections() -> None:

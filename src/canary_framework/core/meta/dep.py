@@ -42,12 +42,12 @@ class Dep[T]:
         if obj is None:
             return self  # type: ignore[return-value]
         scope = getattr(obj, SCOPE, None)
-        if scope is None:
+        if scope is None or (unit := scope._instances.get(self.cls)) is None:
             raise LifecycleError(
                 f"{type(obj).__name__}.{self.name} is unavailable before the lifecycle begins. "
                 f"Dependencies exist from @init onward, not in __init__."
             )
-        return scope.instance(self.cls)  # type: ignore[no-any-return]
+        return unit  # type: ignore[no-any-return]
 
     def __set__(self, obj: object, value: object) -> None:
         # 赋值只会改到这一个属性，图中其余单元仍取回原来的实例，替换因此无法生效。

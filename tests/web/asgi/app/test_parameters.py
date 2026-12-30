@@ -240,3 +240,63 @@ async def test_invalid_return_type_and_socket_form_are_rejected() -> None:
         await BadSocket().init()
     with pytest.raises(DeclarationError, match="non-empty name"):
         Header("")
+
+
+@pytest.mark.parametrize("shared", [[], {}, set(), bytearray()])
+async def test_mutable_defaults_are_rejected_even_through_aliases(shared: Any) -> None:
+    class Shared(App):
+        @get
+        async def read(self, tag: Any = shared) -> None: ...
+
+    with pytest.raises(DeclarationError, match=r"Shared.read.*tag.*mutable.*None"):
+        await Shared().init()
+
+
+_shared: list[str] = []
+
+
+def unsafe(tag: list[str] = _shared) -> list[str]:
+    return tag
+
+
+async def test_mutable_defaults_on_providers_and_socket_inputs_are_rejected() -> None:
+    class Nested(App):
+        @get
+        async def read(self, tags: Annotated[list[str], Inject(unsafe)]) -> None: ...
+
+    class Socket(App):
+        @websocket
+        async def join(self, tag: list[str] = _shared) -> None: ...
+
+    with pytest.raises(DeclarationError, match=r"unsafe.*tag.*mutable"):
+        await Nested().init()
+    with pytest.raises(DeclarationError, match=r"Socket.join.*tag.*mutable"):
+        await Socket().init()
+
+
+async def test_json_media_type_applies_only_to_nonempty_json_inputs() -> None:
+    class Typed(Api):
+        @post("/json")
+        async def read(self, body: int = 7) -> int:
+            return body
+
+    async with (
+        Typed() as app,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        for media in ("application/json", "Application/Vnd.demo+JSON; charset=utf-8"):
+            assert (
+                await client.post("/json", content=b"1", headers={"Content-Type": media})
+            ).json() == 1
+        assert (await client.post("/json", content=b"1")).json() == 1
+        for media in ("text/plain", "text/json", "application/+json", "application/a/b+json", ""):
+            assert (
+                await client.post("/json", content=b"1", headers={"Content-Type": media})
+            ).status_code == 415
+        twice = [("Content-Type", "application/json")] * 2
+        assert (await client.post("/json", content=b"1", headers=twice)).status_code == 415
+        plain = {"Content-Type": "text/plain"}
+        assert (await client.post("/json", headers=plain)).json() == 7
+        assert (await client.post("/json", content=b"?", headers={})).status_code == 422
+        assert (await client.post("/json", content=b"0" * 4097, headers=plain)).status_code == 413
+        assert (await client.post("/echo", content=b"ok", headers=plain)).content == b"ok"

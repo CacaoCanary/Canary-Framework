@@ -78,13 +78,11 @@ postgresql://localhost/dev
 **进入**依赖在前：一个单元进入某个阶段之前，它的依赖已经完成该阶段。同一个单元的同一个
 阶段只运行一次，无论有多少单元依赖它；互不依赖的单元同时进入。
 
-**释放**本单元在前：停止一个单元时先停止它——除非它仍被使用——再以同样的方式尝试它的依赖，
-不再被其他单元使用的依赖随之停止。失败的 `start()` 在抛出之前释放它启动的一切。
+**释放**时使用者先于依赖退出。一个根统一驱动整张图一次，启动失败会在抛错前释放已经获取的资源。
+要再次运行，创建新的根实例。
 
-两条规则都运行在依赖图上。依赖图在任何钩子运行之前构建，环也在这时被发现。
-
-`init` / `start` / `stop` 是这两条规则的三个名字。加第四个阶段只需要一行：
-`Phase("migrate", after=init)`。
+根在钩子执行前检查完整计划。声明 `class Service(Canary, target=serving)` 即可选择额外的
+[就绪阶段](docs/zh/lifecycle.md#custom-phases)，嵌入其他宿主时依然生效。
 
 ## 亮点
 
@@ -93,9 +91,11 @@ postgresql://localhost/dev
 - **普通类。** 装饰器只在方法上打标记；单元可继承、可混入、可嵌套，生命周期方法也可以
   覆盖并用 `super()` 组合。
 - **失败路径是设计的一部分。** `start()` 失败会先释放它启动的单元再抛出；`stop()` 是唯一的回收
-  路径，正常结束与失败结束共用，重复调用幂等。停止的图可以再次启动，失败的进入可以重试。
+  路径，正常结束与失败结束共用，重复调用幂等。重试使用新实例。
 - **不靠 mock 的测试替身。** `scope_of(service).provide(Database, FakeDatabase())` 在整张图上
   替换一个依赖，替身走自己的生命周期。
+- **[就绪和结束](docs/zh/lifecycle.md#entry)。** `@start` 返回 `Running(work)` 后，依赖者可以启动。
+  用 `await entry_of(unit).wait()` 观察这轮工作的结束。
 - **默认并发。** 互不依赖的单元同时启动、同时停止，由依赖图调度。
 - **零依赖。** 有一条测试断言：`import canary_framework` 不会带入任何第三方包，也不会带入扩展包。
 
@@ -104,9 +104,15 @@ postgresql://localhost/dev
 核心不认识任何外壳 —— HTTP、CLI、定时任务、消息消费者都由你决定：
 
 ```python
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 
@@ -115,16 +121,17 @@ app = FastAPI(lifespan=lifespan)
 
 ## 扩展包
 
-根据用途选择安装项，例如 `pip install "canary-framework[web]"`。也可以组合安装，如 `canary-framework[web,test]`。
+根据用途选择安装项，例如 `pip install "canary-framework[web]"`。也可以组合安装，如 `canary-framework[web,cloud]`。
 
 | 安装项 | 包含的能力 |
 |---|---|
-| `core`（默认） | 依赖注入、生命周期和[测试辅助](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) |
+| `core`（默认） | 依赖注入、生命周期、[执行上下文](docs/zh/context.md)和[测试辅助](https://cacaocanary.github.io/Canary-Framework/zh/extensions/test/) |
 | `config` | [配置管理](https://cacaocanary.github.io/Canary-Framework/zh/extensions/config/) |
 | `app` | [ASGI 应用](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/)，含表单、文件上传和 OpenAPI |
 | `server` | [ASGI 服务器](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/)，含 WebSocket 支持 |
 | `web` | `app` + `server` |
-| `all` | 全部运行时功能，即 `config` + `web` |
+| `cloud` | 基于 HTTPX 的出站 [Client](docs/zh/extensions/client.md)，可独立于 Web 使用 |
+| `all` | 全部运行时功能，即 `config` + `web` + `cloud` |
 | `docs` | MkDocs 文档构建工具 |
 | `test` | pytest、异步测试、覆盖率和 Hypothesis |
 | `dev` | `all` + `test`，另含跨框架测试、代码检查和提交钩子工具 |
@@ -170,7 +177,7 @@ async with Gateway():  # 依赖先启动，然后开始监听
 核心的稳定公开 API 在次版本中保持兼容。Canary 只在主版本升级时移除这些 API，
 并至少提前一个次版本发出弃用警告。扩展包的 API 目前是暂行的，可能在次版本中调整。
 
-如果你的代码直接调用引擎，从 1.0 升级前请查看 [1.1 的两处破坏性变更](https://cacaocanary.github.io/Canary-Framework/zh/whats-new-1.1/)。
+**2.0 兼容性例外。** 本次升级不经过提前告警版本，请先阅读 [1.x → 2.0 迁移指南](docs/zh/whats-new.md)。
 
 ## 文档
 
@@ -178,7 +185,7 @@ async with Gateway():  # 依赖先启动，然后开始监听
   场景，以及与 dishka、dependency-injector、injector、FastAPI `Depends` 的实测对比
 - [文档站](https://cacaocanary.github.io/Canary-Framework/zh/)——
   [快速开始](https://cacaocanary.github.io/Canary-Framework/zh/quickstart/)、
-  [1.4 新特性](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)、
+  [2.0 新特性与迁移](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)、
   [常见用法](https://cacaocanary.github.io/Canary-Framework/zh/patterns/)、
   [从 0.9.x 升级](https://cacaocanary.github.io/Canary-Framework/zh/upgrading-from-0.9/)
 

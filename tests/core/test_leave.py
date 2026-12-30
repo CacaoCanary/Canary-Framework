@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from canary_framework import Canary, Phase, dep, enter, init, leave, start, stop
+from canary_framework import Canary, Phase, dep, start, stop
 
 pytestmark = pytest.mark.integration
 
@@ -34,8 +34,8 @@ async def test_units_are_reclaimed_in_reverse_order() -> None:
             seen.append("root")
 
     root = Root()
-    await enter(root, init)
-    await enter(root, start)
+    await root.init()
+    await root.start()
     await root.stop()
 
     assert seen == ["root", "middle", "leaf"]
@@ -64,8 +64,8 @@ async def test_one_failing_stop_does_not_abort_the_rest() -> None:
             seen.append("root")
 
     root = Root()
-    await enter(root, init)
-    await enter(root, start)
+    await root.init()
+    await root.start()
 
     with pytest.raises(ExceptionGroup) as caught:
         await root.stop()
@@ -84,8 +84,8 @@ async def test_reclaiming_twice_is_idempotent() -> None:
             seen.append("stop")
 
     unit = Unit()
-    await enter(unit, init)
-    await enter(unit, start)
+    await unit.init()
+    await unit.start()
     await unit.stop()
     await unit.stop()
 
@@ -103,7 +103,7 @@ async def test_reclaiming_something_that_never_started_is_a_no_op() -> None:
 
 async def test_leave_runs_the_leave_phase_the_given_phase_declares() -> None:
     cool = Phase("cool")
-    warm = Phase("warm", after=init, leave=cool)
+    warm = Phase("warm", after=start, leave=cool)
     seen: list[str] = []
 
     class Leaf(Canary):
@@ -114,7 +114,7 @@ async def test_leave_runs_the_leave_phase_the_given_phase_declares() -> None:
         def go(self) -> None:
             seen.append("leaf")
 
-    class Root(Canary):
+    class Root(Canary, target=warm):
         leaf = dep(Leaf)
 
         @warm
@@ -125,12 +125,10 @@ async def test_leave_runs_the_leave_phase_the_given_phase_declares() -> None:
             seen.append("root")
 
     root = Root()
-    await enter(root, init)
-    await enter(root, warm)
-
-    await leave(root, start)  # 从未进入 start：什么都不做
+    await root.init()
+    await root.start()
     assert seen == []
-    await leave(root, warm)
+    await root.stop()
     assert seen == ["root", "leaf"]
 
 

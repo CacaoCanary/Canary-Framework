@@ -6,11 +6,30 @@ import pytest
 from pydantic import ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from canary_framework import Canary, dep, init, start
+from canary_framework import Canary, Phase, dep, init, start
 from canary_framework.config import Settings
 from canary_framework.test import running
 
 pytestmark = pytest.mark.integration
+
+
+async def test_settings_contribute_a_target_without_creating_a_model_field() -> None:
+    publish = Phase("publish", after=start)
+    events: list[str] = []
+
+    class Config(Settings, target=publish):
+        region: str = "local"
+
+        @publish
+        def announce(self) -> None:
+            events.append(self.region)
+
+    class Host(Canary):
+        config = dep(Config)
+
+    async with running(Host) as host:
+        assert events == [host.config.region]
+        assert host.config.model_dump() == {"region": host.config.region}
 
 
 class AppConfig(Settings):
@@ -99,3 +118,23 @@ async def test_frozen_settings_still_join_the_graph() -> None:
         assert root.config.dsn == "sqlite://"
         with pytest.raises(ValidationError):
             root.config.dsn = "changed"
+
+
+async def test_execution_keys_do_not_become_settings_or_change_test_doubles() -> None:
+    from canary_framework import Context, Key
+
+    class Config(Settings):
+        region = Key[str]()
+        default_region: str = "global"
+
+    class Root(Canary):
+        config = dep(Config)
+
+    config = Config(default_region="test")
+    async with running(Root, {Config: config}) as root:
+        async with Context(root.config) as first:
+            first.bind(Config.region, "local")
+            assert first.get(root.config.region) == "local"
+        async with Context(root) as second:
+            assert second.get(Config.region) is None
+        assert root.config.model_dump() == {"default_region": "test"}

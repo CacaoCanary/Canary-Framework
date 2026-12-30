@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import MutableMapping
+from collections.abc import AsyncIterator, MutableMapping
 from typing import Any
 
 import httpx
 import pytest
 
-from canary_framework import Canary, DeclarationError, dep, init, start, stop
+from canary_framework import Canary, DeclarationError, LifecycleError, dep, init, start, stop
 from canary_framework.test import running
 from canary_framework.web.asgi.app import (
     App,
@@ -404,3 +404,93 @@ async def test_task_cancellation_unwinds_middleware_without_calling_error_handle
         with pytest.raises(asyncio.CancelledError):
             await task
     assert events == ["exit"]
+
+
+async def test_recovery_cannot_reuse_an_upload_from_a_failed_call() -> None:
+    readers: list[AsyncIterator[bytes]] = []
+
+    class Api(App):
+        @post("/")
+        async def delayed(self, request: Request) -> Response:
+            source = request.stream(scope="request")
+            readers.append(source)
+            return Response(source)
+
+        @error(LifecycleError)
+        async def recover(self, request: Request, exc: LifecycleError) -> Response:
+            assert "budget" in str(exc)
+            with pytest.raises(LifecycleError):
+                await anext(readers[0])
+            return Response("recovered", status=409)
+
+    async with Api() as app, client(app) as http:
+        response = await http.post("/", content=b"data")
+        assert response.status_code == 409 and response.text == "recovered"
+
+
+async def test_replacing_a_stream_with_a_short_response_revokes_the_upload() -> None:
+    readers: list[AsyncIterator[bytes]] = []
+
+    class Replace(Middleware):
+        async def handle(self, request: Request, call_next: CallNext) -> Response:
+            await call_next(request)
+            return Response("replaced")
+
+    @use(Replace)
+    class Api(App):
+        replace = dep(Replace)
+
+        @post("/")
+        async def delayed(self, request: Request) -> Response:
+            source = request.stream(scope="request")
+            readers.append(source)
+            return Response(source)
+
+    async with Api() as app, client(app) as http:
+        assert (await http.post("/", content=b"data")).text == "replaced"
+        with pytest.raises(LifecycleError):
+            await anext(readers[0])
+
+
+async def test_short_circuit_expires_even_an_unused_continuation() -> None:
+    saved: list[tuple[Request, CallNext]] = []
+    sockets: list[tuple[WebSocket, SocketNext]] = []
+
+    class Block(Middleware):
+        async def handle(self, request: Request, call_next: CallNext) -> Response:
+            saved.append((request, call_next))
+            with pytest.raises(RuntimeError, match="middleware task"):
+                await asyncio.ensure_future(call_next(request))
+            return Response(status=403)
+
+        async def handle_websocket(self, socket: WebSocket, call_next: SocketNext) -> None:
+            sockets.append((socket, call_next))
+            raise HTTPError(403)
+
+    @use(Block)
+    class Api(App):
+        block = dep(Block)
+
+        @get
+        async def home(self) -> None:
+            pytest.fail("late HTTP handler")
+
+        @websocket("/socket")
+        async def echo(self, socket: WebSocket) -> None:
+            pytest.fail("late socket handler")
+
+    async def receive() -> dict[str, str]:
+        return {"type": "websocket.connect"}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        assert message["type"] == "websocket.close"
+
+    async with Api() as app, client(app) as http:
+        assert (await http.get("/")).status_code == 403
+        await app({"type": "websocket", "path": "/socket"}, receive, send)
+    request, next_http = saved[0]
+    socket, next_socket = sockets[0]
+    with pytest.raises(RuntimeError, match="exited"):
+        await next_http(request)
+    with pytest.raises(RuntimeError, match="exited"):
+        await next_socket(socket)

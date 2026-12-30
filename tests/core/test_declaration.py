@@ -116,3 +116,24 @@ async def test_the_overridden_dependency_is_never_built() -> None:
     async with Derived() as unit:
         assert type(unit.thing) is Replacement
     assert built == ["Replacement"]
+
+
+def test_a_diamond_keeps_the_first_declared_position_and_the_mro_winner() -> None:
+    class Common(Canary):
+        shared: Alpha | None = dep(Alpha)
+        other = dep(Beta)
+
+    class Replacement(Alpha): ...
+
+    class Left(Common):
+        shared: Alpha | None = dep(Replacement)
+
+    class Right(Common):
+        shared: Alpha | None = None
+
+    class FromLeft(Left, Right): ...
+
+    class FromRight(Right, Left): ...
+
+    assert deps_of(FromLeft) == (Replacement, Beta)
+    assert deps_of(FromRight) == (Beta,)

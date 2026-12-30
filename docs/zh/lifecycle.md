@@ -21,7 +21,7 @@ lab: lifecycle
 from canary_framework import init, start, stop
 ```
 
-它们既是标记方法用的装饰器，也是 `enter()` 与 `leave()` 的参数。
+每个阶段对象也用作钩子装饰器。多个单元需要同一个阶段时，导入同一个对象。
 
 ```python
 class Database(Canary):
@@ -81,61 +81,103 @@ Config.start -> Database.start -> Service.start
 未调用 `init()` 就 `start()` 会抛出：
 
 ```
-LifecycleError: Config: @init has not run, call it before @start
+LifecycleError: @init has not run, call init() before start()
 ```
 
-报出的是依赖链上第一个尚未 `init` 的单元，不一定是你调用的那个。
+## 就绪和结束 {#entry}
+
+假设接收器只处理一条消息。收件箱创建好，发送者就可以投递。如果 `@start` 一直等到
+消息到达才返回，依赖它的发送者就没有机会启动。
+
+收件箱就绪时返回 `Running(self.receive())`。用 `entry_of(receiver)` 观察接收任务结束。观察 `closed` 出现的时机。
+
+<!-- verify -->
+```python title="entry.py"
+import asyncio
+
+from canary_framework import Canary, Running, entry_of, start, stop
+
+
+class Receiver(Canary):
+    @start
+    def open(self) -> Running:
+        self.inbox = asyncio.Queue()
+        return Running(self.receive())
+
+    async def receive(self) -> None:
+        print("received", await self.inbox.get())
+
+    @stop
+    def close(self) -> None:
+        print("closed")
+
+
+async def main():
+    receiver = Receiver()
+    await receiver.init()
+    await receiver.start()
+    entry = entry_of(receiver)
+    try:
+        print("ready, done?", entry.done())
+        receiver.inbox.put_nowait("hello")
+        await entry.wait()
+        print("done?", entry.done())
+    finally:
+        await receiver.stop()
+
+
+asyncio.run(main())
+```
+
+```text title="python entry.py"
+ready, done? False
+received hello
+done? True
+closed
+```
+
+| 时点 | 发生了什么 |
+|---|---|
+| `await receiver.start()` 返回 | 根已带领整张图到达目标阶段 |
+| `await entry.wait()` 返回 | 接收器的本地工作正常结束，资源仍由单元持有 |
+| `await receiver.stop()` 返回 | 整张图完成回收 |
+
+普通连接池的 `@start` 在建立连接后直接返回，`entry.done()` 此时就是 `True`，连接池仍可用。
+对于持续工作，钩子应先完成订阅、端口监听等就绪条件，再交出协程或已启动的任务。
+`Running` 只适用于有配对离开阶段的进入钩子。
+
+通过 `async with` 启动时可以用 `entry_of(receiver)` 取到同一份结果。它只包含接收器自己的任务。
+如果根单元只声明了一个 `receiver = dep(Receiver)`，要等接收器结束就调用
+`await entry_of(root.receiver).wait()`。[服务器入口](extensions/server.md#process) 演示了如何同时等信号和监听器退出。
+
+**先结束的任务会影响谁？** 同一单元可以在多个钩子中返回 `Running`。任意一个结束后，
+这个单元就拒绝新的 `Context`，已有执行仍可收尾。`wait()` 会等全部本地任务结束。
+尚在启动的直接依赖者会在钩子返回时检查依赖，发现任务已结束就回滚。每层结束时也会检查此前接管的任务。整图就绪后的任务退出由宿主决定如何处理。
+
+**如何停机？** 单元先等待在途 `Context` 退出。离开钩子可以通知协议正常关闭并等候确认。
+随后内核取消并等完剩余任务，再释放依赖。每条消息可以单独使用 `Context(receiver)`，
+避免在整个监听循环里持有它，否则停止钩子可能一直等着循环先退出。
 
 ## 停止
 
-单元从 `@start` **开始**时就持有它获取的东西，而不是等它完成——因此启动到一半失败的单元
-同样会被回收。
+只有根可以调用 `stop()`。在进入钩子开始之前，内核已登记该单元的回收责任。
+开始退出时关掉新准入，等待在途进入操作，按阶段逆序释放，每一层先释放使用者。
+每个入口的 `Context` 归还之前，其依赖仍然有效。并发停止共享同一次回收，重复停止幂等。
 
-`stop()` 是唯一的回收路径。它停止本单元（除非仍被使用），再以同样的方式尝试它的每个依赖：
-
-| 调用时机 | 行为 |
+| 调用时机 | 结果 |
 |---|---|
-| 从未启动 | 本单元无可停止；仍会尝试它的依赖 |
-| 只 `init()` 过 | 没有单元进入过 `@start`，空操作 |
-| 正常启动之后 | 停止本单元，再停止不再被其他单元使用的依赖 |
-| 仍被使用——有依赖者正在启动、运行或停止 | 跳过本单元，不报错；仍会尝试它的依赖 |
-| `start()` 仍在进行 | 等它结束，再作判断 |
-| 重复调用 | 已无可回收，空操作 |
+| 尚未初始化，或只完成初始化 | 结束实例，不运行 `@stop` |
+| 正在注册 | 等待已认领的操作，配对注销后才释放下层资源 |
+| 已经结束 | 不再运行钩子 |
+| 子单元调用，或钩子等待自身 | 抛出 `LifecycleError` |
 
-被多个单元共享的依赖，在最后一个使用者停止之后才停止。示例见
-[单元 › `stop()` 是单元的动作](canary.md#stop-is-a-unit-action)。
+如果最后一个等待 `stop()` 的任务被取消，图仍会排空。此后产生的停机错误由事件循环的
+异常处理器接收一次。仍有等待者时由等待者接收，重复停止不会重放旧错误。
 
-由于 `stop()` 会等待进行中的 `start()`，不要在同一张图的 `@start` 钩子里调用它：那会等待
-自身。需要限时关闭时，用 `asyncio.timeout` 包住这次调用。
+## 再次运行 {#starting-again}
 
-## 再次启动 {#starting-again}
-
-回收时，被回收单元在 `start` 上的进入记录一并撤销，因此停止之后可以再次启动。`@init`
-没有配对的回收阶段，它的记录保留，重启时不会再次运行：
-
-```python
-async with service:     # init、start、stop
-    ...
-async with service:     # start、stop
-    ...
-```
-
-所以要随停止一起归还、重启时重新获取的东西——连接、端口、后台任务——放在 `@start` 与 `@stop`
-里；`@init` 里只放整个作用域内做一次就够的事。
-
-以 `after=start` 声明的阶段随 `start` 一起撤销，重启之后需要重新进入。撤销的只是进入记录：
-`stop()` 不运行那个阶段自己的离开钩子，要运行就在 `stop()` 之前先 `leave()` 它，见
-[常见用法 › 分两步停机](patterns.md#two-step-shutdown)。
-
-失败的 `start()` 已经释放了它获取的东西（见下文），因此重试就是再调用一次。失败那次启动的
-单元都已停止，重试会重新启动它们；仍被别的单元使用、没有被回收的单元不会重复运行：
-
-```python
-try:
-    await service.start()
-except ConnectionError:
-    await service.start()    # 失败的那次已经自行清理
-```
+每个实例只能运行一次。成功关闭、启动失败或取消后，重新构造根和替身。
+参见[失败重试](patterns.md)。
 
 ## 失败
 
@@ -193,67 +235,36 @@ cache: released
 caller: offline
 ```
 
-`Cache` 已经进入过启动钩子，所以要释放缓冲区。`Service` 只是在等它，从未执行自己的启动钩子，
-也就无需执行停止钩子。直到释放完成，调用方才收到 `ConnectionError`。重试逻辑可以放在这里。
+`Cache` 已经开始获取资源，`Service` 仍在等待依赖。只有前者需要配对清理。
+独立分支会完成自己的进入操作，随后内核统一回收。取消启动时，尚未完成的进入任务会收到取消。
 
-**启动失败。** `start()` 自行清理：
+同一个异常经多条依赖路径传播时只报告一次。单个启动错误原样抛出，多个错误汇总为异常组。
+回收中的错误作为 note 附在原错误上。正常停机遇到退出钩子失败时继续清理，最后抛出 `ExceptionGroup`。
 
-- `@start` 抛出的单元立即执行自己的 `@stop`；
-- 依赖它的单元不启动，并释放它们正在等待的依赖；
-- 与它同时启动的单元不会被取消——它们执行完毕，若不再被其他单元使用则随即释放。
+## 自定义阶段 {#custom-phases}
 
-`start()` 抛出时，它启动的一切都已停止，仍被其他运行中单元使用的除外。以 `X → A、B`、
-`A → C`、`B → C`、`B` 失败为例：
-
-```
-C.start → A.start → B.start ✗ → B.stop → A.stop → C.stop → start() 抛出 B 的异常
-```
-
-回滚中 `@stop` 抛出的异常作为 note 附在最初那个异常上。调用方取消 `start()` 时，同样的回滚
-在取消传播之前完成；取消无法携带 `@stop` 的异常，因此它们交给事件循环的异常处理器。
-
-**多个单元同时失败。** 一个失败不会取消其他单元。多个单元失败时合并为一个
-`ExceptionGroup`；只有一个失败时原样抛出，经多条路径到达的同一个失败只报告一次。
-
-**回收失败。** 单个 `@stop` 抛出不中断整轮回收，其余单元照常回收，最后合并为一个
-`ExceptionGroup` 抛出，即使只有一个：
-
-```
-ExceptionGroup: 1 error(s) while leaving @start
-  RuntimeError: 关闭失败
-    raised by Database.close
-```
-
-## 自定义阶段
-
-`Phase` 是公开的，加一个阶段不需要注册。`Canary` 的方法只是两个函数的薄包装——
-`unit.start()` 即 `enter(unit, start)`，`unit.stop()` 即 `leave(unit, start)`——自定义阶段
-直接使用它们：
+假设进程启动后要向注册中心发布地址，停机时要先撤销地址，再关闭监听器。
 
 ```python
-from canary_framework import Phase, enter, init, leave
+from canary_framework import Canary, Phase, start
 
-rollback = Phase("rollback")
-migrate = Phase("migrate", after=init, leave=rollback)
-
-
-class Schema(Canary):
-    @migrate
-    async def apply(self) -> None: ...
-
-    @rollback
-    async def revert(self) -> None: ...
+withdraw = Phase("withdraw")
+publish = Phase("publish", after=start, leave=withdraw)
 
 
-await unit.init()
-await enter(unit, migrate)      # 运行 @migrate，依赖在前
-await leave(unit, migrate)      # 运行 @rollback，本单元在前
+class Service(Canary, target=publish):
+    @publish
+    async def register(self): ...
+
+    @withdraw
+    async def unregister(self): ...
 ```
 
-`after` 声明前驱：尚未进入前驱时进入本阶段会抛 `LifecycleError`，而不是静默跳过。
+`target` 声明最低就绪目标。内核沿 `after` 找到整张图所需的最长链。
+每层依赖先进入，上一层全部完成才进入下一层。两个目标互不为前驱时，初始化会在首个钩子前失败。
+只有钩子、没有目标选择的阶段保持休眠。`leave` 在正常和失败路径上都负责释放，业务事务自行决定提交或补偿。
 
-`leave` 声明离开本阶段时运行的阶段，与 `start` 的 `stop` 完全相同：`leave()` 按与 `stop()`
-相同的规则运行它们，`@migrate` 失败的单元也立即运行自己的 `@rollback`。
+查看[嵌套守护进程与排空](patterns.md#two-step-shutdown)。
 
 ## 接入宿主
 
@@ -262,7 +273,7 @@ await leave(unit, migrate)      # 运行 @rollback，本单元在前
 ```python
 @asynccontextmanager
 async def lifespan(_app):
-    async with service:
+    async with Service():
         yield
 ```
 

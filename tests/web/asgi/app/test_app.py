@@ -66,7 +66,9 @@ class ReaderApi(Router, prefix="/readers"):
     readers = dep(Readers)
 
     @get
-    async def search(self, keyword: str | None = None, tag: list[int] = [], limit: int = 20) -> Any:  # noqa: B006
+    async def search(
+        self, keyword: str | None = None, tag: tuple[int, ...] = (), limit: int = 20
+    ) -> Any:
         return {"keyword": keyword, "tag": tag, "limit": limit}
 
     @get("/{reader_id}")
@@ -492,6 +494,31 @@ async def test_lifespan_messages_drive_the_graph_when_nothing_else_has(
     assert pool_log == ["pool open", "pool close"]
 
 
+async def test_lifespan_cancellation_closes_only_the_graph_it_owns(pool_log: list[str]) -> None:
+    async def interrupt(app: Pooled) -> None:
+        inbox: asyncio.Queue[dict[str, str]] = asyncio.Queue()
+        started = asyncio.Event()
+
+        async def send(message: Any) -> None:
+            assert message["type"] == "lifespan.startup.complete"
+            started.set()
+
+        inbox.put_nowait({"type": "lifespan.startup"})
+        task = asyncio.create_task(app({"type": "lifespan"}, inbox.get, send))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    async with asyncio.timeout(2):
+        async with Pooled() as app:
+            await interrupt(app)
+            assert pool_log == ["pool open"]
+        assert (await _lifespan(app, "startup"))[0]["type"] == "lifespan.startup.failed"
+        await interrupt(Pooled())
+    assert pool_log == ["pool open", "pool close"] * 2
+
+
 async def test_a_graph_canary_started_is_only_acknowledged(pool_log: list[str]) -> None:
     """已经由 Canary 启动的单元收到 lifespan 消息时只应答：不重复启动，也不替别人回收。"""
     async with running(Pooled) as app:
@@ -543,18 +570,25 @@ async def test_any_asgi_server_can_serve_it(pool_log: list[str]) -> None:
 
     import uvicorn
 
+    ready = asyncio.Event()
+
+    class Listener(uvicorn.Server):
+        async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+            await super().startup(sockets)
+            ready.set()
+
     app = Pooled()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
-    sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_config=None))
-    serving = asyncio.create_task(server.serve(sockets=[sock]))
-    while not server.started:
-        await asyncio.sleep(0.01)
-    async with httpx.AsyncClient() as http:
-        answer = await http.get(f"http://127.0.0.1:{sock.getsockname()[1]}/")
-    server.should_exit = True
-    await serving
-    sock.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP) as sock:
+        sock.bind(("127.0.0.1", 0))
+        server = Listener(uvicorn.Config(app, lifespan="on", log_config=None))
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            async with httpx.AsyncClient() as http:
+                answer = await http.get(f"http://127.0.0.1:{sock.getsockname()[1]}/")
+        finally:
+            server.should_exit = True
+            await serving
     assert answer.json() == {"log": ["pool open"]}
     assert pool_log == ["pool open", "pool close"]
 

@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from typing import Any
 
+from canary_framework.core import Context
+
 type _Message = MutableMapping[str, Any]
 
 #: 一个 ASGI 应用：``async def app(scope, receive, send)``。
@@ -19,6 +21,52 @@ type Application = Callable[
     ],
     Awaitable[None],
 ]
+
+
+def connection_context(
+    scope: _Message, owner: object | None = None, *, budget: float | None = None
+) -> Context:
+    """Continue this connection across ASGI layers, isolating unrelated calls.
+
+    进程内客户端可能直接在另一个请求的任务中调用应用。只有同一条连接显式传下来的
+    上下文才能作为父执行，不能仅凭当前任务推断。
+    """
+    parent = Context.current()
+    ctx = (
+        parent.child(owner, budget=budget)
+        if scope.get("canary.context") is parent and parent is not None
+        else Context(owner, budget=budget)
+    )
+    scope["canary.context"] = ctx
+    return ctx
+
+
+class _Prefix:
+    """One literal segment of a mount path. The last matched application wins."""
+
+    __slots__ = ("app", "children")
+
+    def __init__(self) -> None:
+        self.app: Application | None = None
+        self.children: dict[str, _Prefix] = {}
+
+    def match(self, path: str) -> Application | None:
+        node = self
+        selected = node.app
+        start = 1
+        while node.children:
+            end = path.find("/", start)
+            part = path[start:] if end < 0 else path[start:end]
+            child = node.children.get(part)
+            if child is None:
+                break
+            node = child
+            if node.app is not None:
+                selected = node.app
+            if end < 0:
+                break
+            start = end + 1
+        return selected
 
 
 def dispatch(routes: Mapping[str, Application]) -> Application:
@@ -40,19 +88,30 @@ def dispatch(routes: Mapping[str, Application]) -> Application:
 
     :raises ValueError: 某个前缀不以 ``/`` 开头，或两个前缀规范化之后相同。
     """
-    table: dict[str, Application] = {}
+    mounts: dict[str, Application] = {}
     for prefix, app in routes.items():
         if not prefix.startswith("/"):
             raise ValueError(f"dispatch: {prefix!r} must start with '/'")
         key = prefix.rstrip("/") or "/"
-        if key in table:
+        if key in mounts:
             raise ValueError(f"dispatch: {key!r} is given twice")
-        table[key] = app
-    # 最长的在前；``prefix + "/"`` 提前算好，不在每个请求上拼接。
-    ordered = [
-        (prefix, prefix + "/", app)
-        for prefix, app in sorted(table.items(), key=lambda item: len(item[0]), reverse=True)
-    ]
+        mounts[key] = app
+
+    root = _Prefix()
+    root.app = mounts.pop("/", None)
+    # 一个非根挂载只需比较一次路径。多处挂载按段查找，保留最近匹配的父应用。
+    only: Application | None = None
+    if len(mounts) == 1:
+        exact, only = mounts.popitem()
+        below = exact + "/"
+    for key, app in mounts.items():
+        node = root
+        for part in key.split("/")[1:]:
+            child = node.children.get(part)
+            if child is None:
+                child = node.children[part] = _Prefix()
+            node = child
+        node.app = app
 
     async def dispatcher(
         scope: MutableMapping[str, Any],
@@ -66,10 +125,15 @@ def dispatch(routes: Mapping[str, Application]) -> Application:
         if kind not in ("http", "websocket"):
             return
         path = scope["path"]
-        for prefix, below, app in ordered:
-            if prefix == "/" or path == prefix or path.startswith(below):
-                await app(scope, receive, send)
-                return
+        target = root.app
+        if only is not None:
+            if path == exact or path.startswith(below):
+                target = only
+        elif root.children and path.startswith("/"):
+            target = root.match(path)
+        if target is not None:
+            await target(scope, receive, send)
+            return
         if kind == "websocket":
             await send({"type": "websocket.close", "code": 1008})
             return

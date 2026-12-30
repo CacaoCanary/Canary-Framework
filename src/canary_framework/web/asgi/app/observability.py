@@ -10,15 +10,16 @@ import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable, MutableMapping
-from contextvars import ContextVar
 from dataclasses import dataclass
 from time import perf_counter, time
 from typing import Any
 from uuid import uuid4
 
-from canary_framework.core import Canary, scope_of, start, stop
-from canary_framework.web.asgi import Application, dispatch
+from canary_framework.core import Canary, Context, init, scope_of
+from canary_framework.web import REQUEST_ID
+from canary_framework.web.asgi import Application, connection_context, dispatch
 from canary_framework.web.asgi.app.http import Response
+from canary_framework.web.asgi.app.sync import run_sync
 
 type _Message = MutableMapping[str, Any]
 type _Receive = Callable[[], Awaitable[_Message]]
@@ -27,23 +28,15 @@ type _Check = Callable[[], bool | Awaitable[bool]]
 type _Series = tuple[str, str, str, str, str]
 
 _log = logging.getLogger(__name__)
-_current = ContextVar[str | None]("canary.request_id", default=None)
+_VALID_ID = re.compile(rb"[A-Za-z0-9._:-]{1,128}")
 _methods = frozenset(
     ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE"]
 )
 
 
-def request_id() -> str | None:
-    """Return the monitored connection's request ID in the current context.
-
-    在请求任务及继承其上下文的代码中可用。没有监控上下文时返回 None。
-    """
-    return _current.get()
-
-
 def _identifier(scope: _Message) -> str:
     values: list[bytes] = [v for k, v in scope.get("headers", ()) if k.lower() == b"x-request-id"]
-    if len(values) == 1 and re.fullmatch(rb"[A-Za-z0-9._:-]{1,128}", values[0]):
+    if len(values) == 1 and _VALID_ID.fullmatch(values[0]):
         return values[0].decode("ascii")
     return uuid4().hex
 
@@ -94,20 +87,18 @@ class Monitor(Canary):
 
     def __init__(self) -> None:
         self._checks: list[_Check] = []
+        self._draining: set[asyncio.Task[bool]] = set()
         self._listeners: list[Callable[[RequestEvent], None]] = []
         self._active = {"http": 0, "websocket": 0}
         self._errors = {"http": 0, "websocket": 0}
         self._totals: dict[_Series, _Totals] = {}
-        self._running = False
+        self._managed = False
         self._accepting = True
 
-    @start
-    def _online(self) -> None:
-        self._running = True
-
-    @stop
-    def _offline(self) -> None:
-        self._running = False
+    @init
+    def _attach(self) -> None:
+        # 纯 ASGI 包装器可以独立使用。一旦进入应用图，准入始终由该图决定。
+        self._managed = True
 
     def set_ready(self, ready: bool) -> None:
         """Allow traffic when checks pass, or explicitly drain before stopping.
@@ -122,24 +113,40 @@ class Monitor(Canary):
 
     async def ready(self) -> bool:
         """Check readiness while running, checking again for a drain during the probe."""
-        if not self._running or not self._accepting:
+        if not self._managed or not self._accepting or self._draining:
             return False
+        scope = scope_of(self)
+        if not scope.accepting(self):
+            return False
+        if not self._checks:
+            return True
+        # 检查可以借用同图内的兄弟单元。根的退出先于整张图的其他节点。
+        tasks = [asyncio.create_task(self._check(scope.root, check)) for check in self._checks]
         try:
-            async with asyncio.timeout(self.check_timeout):
-                healthy = await asyncio.gather(*(self._check(check) for check in self._checks))
-        except TimeoutError:
-            return False
-        return self._running and self._accepting and all(healthy)
+            done, pending = await asyncio.wait(tasks, timeout=self.check_timeout)
+        finally:
+            # 超时结束的是探针响应。阻塞线程仍需在自己的 Context 内归还借用。
+            for task in tasks:
+                if not task.done():
+                    self._draining.add(task)
+                    task.add_done_callback(self._draining.discard)
+                    task.cancel()
+        return (
+            not pending
+            and self._accepting
+            and scope.accepting(self)
+            and scope.accepting(scope.root)
+            and all(not task.cancelled() and task.result() for task in done)
+        )
 
     @staticmethod
-    async def _check(check: _Check) -> bool:
+    async def _check(root: object, check: _Check) -> bool:
         try:
-            result = (
-                check() if inspect.iscoroutinefunction(check) else await asyncio.to_thread(check)
-            )
-            if inspect.isawaitable(result):
-                result = await result
-            return result is True
+            async with Context(root):
+                result = check() if inspect.iscoroutinefunction(check) else await run_sync(check)
+                if inspect.isawaitable(result):
+                    result = await result
+                return result is True
         except Exception:
             # 探针只公开是否可用，异常细节可能包含连接串。
             return False
@@ -148,19 +155,20 @@ class Monitor(Canary):
         """Register a synchronous completion listener, e.g. a trace export queue."""
         self._listeners.append(listener)
 
-    def _record(self, event: RequestEvent) -> None:
-        protocol = event.protocol
+    def _count(self, series: _Series, seconds: float) -> None:
+        protocol, _, _, _, outcome = series
         self._active[protocol] -= 1
-        if event.outcome == "error":
+        if outcome == "error":
             self._errors[protocol] += 1
-        series = (protocol, event.method, event.route, str(event.status or 0), event.outcome)
-        if series not in self._totals and len(self._totals) >= self.max_series:
-            series = (protocol, "OTHER", "<overflow>", "0", "overflow")
         total = self._totals.get(series)
         if total is None:
-            total = self._totals[series] = _Totals()
+            if len(self._totals) >= self.max_series:
+                series = (protocol, "OTHER", "<overflow>", "0", "overflow")
+            total = self._totals.setdefault(series, _Totals())
         total.count += 1
-        total.seconds += event.duration_seconds
+        total.seconds += seconds
+
+    def _notify(self, event: RequestEvent) -> None:
         for listener in tuple(self._listeners):
             try:
                 listener(event)
@@ -232,42 +240,45 @@ class Monitor(Canary):
                 if kind == "http.response.body" and not message.get("more_body"):
                     completed = True
 
-            token = _current.set(identifier)
-            self._active[protocol] += 1
-            started_at = time()
-            started = perf_counter()
-            outcome = "error"
-            try:
-                await app(scope, read, write)
-                if disconnected:
-                    outcome = "disconnected"
-                elif status is not None and status < 500 and code != 1011:
-                    outcome = "ok" if status < 400 and code != 1008 else "rejected"
-            except asyncio.CancelledError:
-                outcome = "cancelled"
-                raise
-            except OSError:
-                if disconnected:
-                    outcome = "disconnected"
-                raise
-            finally:
+            async with connection_context(scope, self if self._managed else None) as ctx:
+                ctx.bind(REQUEST_ID, identifier)
+                self._active[protocol] += 1
+                started_at = time()
+                started = perf_counter()
+                outcome = "error"
                 try:
-                    route = scope.get("canary.route")
-                    self._record(
-                        RequestEvent(
-                            identifier,
-                            protocol,
-                            method,
-                            route if isinstance(route, str) else "<unmatched>",
-                            status,
-                            code,
-                            outcome,
-                            started_at,
-                            perf_counter() - started,
-                        )
-                    )
+                    await app(scope, read, write)
+                    if disconnected:
+                        outcome = "disconnected"
+                    elif status is not None and status < 500 and code != 1011:
+                        outcome = "ok" if status < 400 and code != 1008 else "rejected"
+                except asyncio.CancelledError:
+                    outcome = "cancelled"
+                    raise
+                except OSError:
+                    if disconnected:
+                        outcome = "disconnected"
+                    raise
                 finally:
-                    _current.reset(token)
+                    seconds = perf_counter() - started
+                    template = scope.get("canary.route")
+                    route = template if isinstance(template, str) else "<unmatched>"
+                    self._count((protocol, method, route, str(status or 0), outcome), seconds)
+                    # 仅做指标聚合时无需为每次请求构建不可变事件。
+                    if self._listeners:
+                        self._notify(
+                            RequestEvent(
+                                identifier,
+                                protocol,
+                                method,
+                                route,
+                                status,
+                                code,
+                                outcome,
+                                started_at,
+                                seconds,
+                            )
+                        )
 
         return monitored
 
@@ -293,6 +304,8 @@ class Monitor(Canary):
 
         使用图内编号区分同名单元，只取类名和阶段信息，不访问实例属性和异常。
         """
+        if not self._managed:
+            return []
         scope = scope_of(self)
         ids = {cls: index for index, cls in enumerate(scope.graph)}
         units: list[dict[str, Any]] = [
@@ -304,15 +317,8 @@ class Monitor(Canary):
             }
             for cls, deps in scope.graph.items()
         ]
-        for (cls, phase), track in scope.tracks.items():
-            if cls in ids:
-                units[ids[cls]]["phases"][phase] = {
-                    "state": track.state.name.lower(),
-                    "enter_result": track.enter_result,
-                    "enter_seconds": track.enter_seconds,
-                    "leave_result": track.leave_result,
-                    "leave_seconds": track.leave_seconds,
-                }
+        for cls, phase, result in scope.phase_results():
+            units[ids[cls]]["phases"][phase] = result
         return units
 
     def management(self, *, graph: bool = False) -> Application:

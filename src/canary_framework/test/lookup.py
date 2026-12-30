@@ -24,7 +24,7 @@ def unit[T: Canary](root: Canary, cls: type[T]) -> T:
     :param root: 图上的任意一个单元，通常是根。
     :param cls: 要取回的单元类型。
     :raises LookupError: 图上没有 *cls*。图在第一次进入生命周期时才建立，在那之前只有
-        *root* 自己和已登记的替身。
+        *root* 自己，尚未接管候选替身。
     """
     instances = scope_of(root).instances
     if cls not in instances:

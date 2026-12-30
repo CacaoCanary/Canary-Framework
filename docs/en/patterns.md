@@ -121,8 +121,8 @@ its own `@start` instead.
 
 ## Hooks that fail halfway
 
-A `@start` that raises halfway runs its unit's `@stop` at once, and `start()` then releases the
-dependencies it brought up. Write `@stop` to release only what was actually acquired — above,
+If `@start` fails halfway, independent branches finish their current stage before cleanup starts.
+The failed unit runs `@stop` before its dependencies do. Write `@stop` to release only what was actually acquired — above,
 `pool` defaults to `None` for exactly this reason.
 
 ## Blocking work in hooks
@@ -152,8 +152,7 @@ except TimeoutError:
     log.warning("shutdown timed out")
 ```
 
-Hooks running when the deadline hits are cancelled and not retried. Units not reached yet keep
-what they acquired, so calling `stop()` again carries on from there.
+A deadline on the shutdown initiator interrupts active exit hooks. Cleanup continues. Calling `stop()` again joins the same cleanup.
 
 ## Shutting down in two steps {#two-step-shutdown}
 
@@ -166,7 +165,7 @@ below it drain:
 ```python title="shutdown.py"
 import asyncio
 
-from canary_framework import Canary, Phase, dep, enter, leave, start, stop
+from canary_framework import Canary, Phase, dep, start, stop
 
 drain = Phase("drain")
 serving = Phase("serving", after=start, leave=drain)
@@ -187,12 +186,8 @@ class Worker(Canary):
         print("worker stopped")
 
 
-class Daemon(Canary):
+class Daemon(Canary, target=serving):
     worker = dep(Worker)
-
-    async def start(self):
-        await super().start()
-        await enter(self, serving)
 
     @serving
     def accept(self):
@@ -207,16 +202,14 @@ class Daemon(Canary):
         self.accepting = False
         print("gate closed")
 
-    async def stop(self):
-        try:
-            await leave(self, serving)
-        finally:
-            await super().stop()
+
+class Host(Canary):
+    daemon = dep(Daemon)
 
 
 async def main():
-    async with Daemon() as daemon:
-        daemon.submit(lambda: asyncio.sleep(0.01))
+    async with Host() as host:
+        host.daemon.submit(lambda: asyncio.sleep(0.01))
         print("job accepted")
 
 
@@ -230,13 +223,10 @@ worker drained
 worker stopped
 ```
 
-Look at the order of `gate closed` and `worker drained`. First `leave(self, serving)`
-calls `Daemon.refuse` to stop submissions, then `Worker.finish` to await the job. The
-`start` phase is still active, so the job can use its dependencies. Only then does
-`super().stop()` close the worker. Cancelling tasks directly on stop might lose accepted work.
-
-This example submits one short job. A long-running process also needs to remove completed
-tasks, handle job errors and set a drain deadline. A slow job could otherwise delay shutdown indefinitely.
+`Host` declares only a dependency. The engine reads `Daemon`'s `serving` target and waits for all
+`start` hooks before taking jobs. On exit `Daemon.refuse` closes the gate before `Worker.finish` drains.
+Resources acquired in `start` remain available until every `drain` completes. Running `Daemon()`
+directly gives the same order. A long-lived service should also remove completed jobs, handle errors and bound the wait.
 
 ## Hosting
 
@@ -247,12 +237,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-service = UserService()
-
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 
@@ -262,6 +251,7 @@ app = FastAPI(lifespan=lifespan)
 Hosts that take start and stop callbacks get the unit's methods:
 
 ```python
+service = UserService()
 scheduler.on_startup(service.init, service.start)
 scheduler.on_shutdown(service.stop)
 ```
@@ -277,20 +267,25 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## Restart and retry
+## Starting a fresh graph
 
-`stop()` undoes `start`, so a stopped graph can start again. A failed `start()` has already
-released what it brought up, so retrying is just calling it again:
+A failed instance is finished. To retry startup only, keep business operations outside the retry loop.
 
 ```python
 for attempt in range(3):
+    service = UserService()
     try:
+        await service.init()
         await service.start()
-        break
     except ConnectionError:
         if attempt == 2:
             raise
         await asyncio.sleep(2**attempt)
-```
+    else:
+        break
 
-`@init` runs once per scope. See [Lifecycle › Starting again](lifecycle.md#starting-again).
+try:
+    await serve(service)
+finally:
+    await service.stop()
+```

@@ -9,22 +9,30 @@
 pip install canary-framework
 ```
 
+升级已有项目时，先看 [1.x → 2.0 迁移清单](whats-new.md)。已经停止的实例不能再次启动。
+
 默认安装等同于 `[core]`，只用标准库。`running()` 和 `unit()` 等[测试辅助](extensions/test.md)也随核心提供。
 
 ??? info "怎么选其他安装项？"
+    从 2.0 源码运行示例时，在仓库根目录执行 `pip install .`。需要扩展时保留方括号，例如 `pip install ".[web,cloud]"`。
+
     | 安装项 | 适合的任务 |
     | --- | --- |
     | `[config]` | 从环境变量和配置文件读取[设置](extensions/config.md)。 |
     | `[app]` | 编写 [ASGI 应用](extensions/app.md)，包含表单上传和 OpenAPI。 |
     | `[server]` | 用 [Server](extensions/server.md) 运行已有 ASGI 应用。 |
-    | `[web]` | 同时使用 `app` 和 `server`。 |
-    | `[all]` | 安装全部运行时功能，即 `web` 加 `config`。 |
+    | `[web]` | 同时安装 `app` 和 `server`，提供入站服务。 |
+    | `[cloud]` | 使用[出站 HTTP 客户端](extensions/client.md)，无需 ASGI。 |
+    | `[all]` | 安装全部运行时功能，包括 `web`、`cloud` 和 `config`。 |
     | `[docs]` | 在本地构建文档。 |
     | `[test]` | 运行核心测试。 |
     | `[dev]` | 使用 `all`、`test` 与开发工具。文档工具单独选择。 |
 
+    这些安装项可以组合。用 Canary 启动服务器并调用下游时选择 `[web,cloud]`。
+    只需 ASGI 应用和客户端时，选择 `[app,cloud]` 即可。参见[网关示例](extensions/client.md#gateway)。
+
     ```bash
-    pip install "canary-framework[web]"
+    pip install "canary-framework[web,cloud]"
     pip install "canary-framework[dev,docs]"
     ```
 
@@ -134,7 +142,7 @@ async def main():
 | 问自己 | 放在哪里 | 为什么 |
 | --- | --- | --- |
 | 只需要默认值吗？ | 无参构造 | 此时还不能读取依赖。 |
-| 结果在重启后还能用吗？ | `@init` | 同一张图重启时保留初始化结果。 |
+| 配置该何时读取？ | `@init` | 每个新根会重新初始化其依赖。 |
 | 每次运行都要重新拿到资源吗？ | `@start` | 连接随停机关闭，下次需要重建。 |
 | 启动只完成了一半怎么办？ | `@stop` | 只释放真正拿到的资源，清空句柄。 |
 
@@ -147,12 +155,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-service = UserService()
-
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import re
 import typing
 from collections.abc import Callable
 from typing import Any
@@ -14,10 +15,10 @@ from typing import Any
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_core import to_json
 
-from canary_framework.core import Canary, DeclarationError, deps_of, scope_of
+from canary_framework.core import Canary, Context, DeclarationError, Key, deps_of, scope_of
 from canary_framework.web.asgi.app.forms import UploadFile
 from canary_framework.web.asgi.app.http import HTTPError, Request, Response
-from canary_framework.web.asgi.app.injection import Inject, Lifetime, provide
+from canary_framework.web.asgi.app.injection import Inject, Lifetime, Resolver, resolver
 from canary_framework.web.asgi.app.params import base_type, non_nullable, split_source
 from canary_framework.web.asgi.app.routes import WEBSOCKET, Route
 from canary_framework.web.asgi.app.sync import run_sync
@@ -26,8 +27,10 @@ from canary_framework.web.asgi.app.websocket import WebSocket
 _MISSING: Any = inspect.Parameter.empty
 _MANY = (list, set, frozenset, tuple)
 _JSON = "application/json"
+_JSON_SUFFIX = re.compile(r"application/[!#$%&'*+.^_`|~0-9a-z-]+\+json")
 
 
+@dataclasses.dataclass(frozen=True, slots=True, eq=False, init=False)
 class Param:
     """One parameter of an endpoint: where its value comes from, and what it is validated as.
 
@@ -42,16 +45,16 @@ class Param:
     :ivar default: 默认值；没有默认值时是 ``inspect.Parameter.empty``。
     """
 
-    __slots__ = (
-        "_many",
-        "_provider",
-        "_validate",
-        "alias",
-        "annotation",
-        "default",
-        "name",
-        "source",
-    )
+    name: str
+    source: str
+    alias: str
+    annotation: Any
+    default: Any
+    _provider: _Provider | None
+    _where: str
+    _many: bool
+    _json: bool
+    _validate: Callable[[Any], Any]
 
     def __init__(
         self,
@@ -64,16 +67,23 @@ class Param:
         *,
         alias: str | None = None,
     ) -> None:
-        self.name = name
-        self.source = source
-        self.alias = alias or name
-        self.annotation = annotation
-        self.default = default
-        self._provider = provider
-        if source in ("request", "websocket", "inject"):
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "alias", alias or name)
+        object.__setattr__(self, "annotation", annotation)
+        object.__setattr__(self, "default", default)
+        object.__setattr__(self, "_provider", provider)
+        object.__setattr__(self, "_where", where)
+        if source in ("request", "websocket", "context", "inject"):
             return
+        if isinstance(default, list | dict | set | bytearray):
+            raise DeclarationError(
+                f"{where}.{name}: mutable default shared across requests. "
+                "Use None and create a value in the function, or use an immutable tuple."
+            )
         inner = base_type(non_nullable(annotation))
-        self._many = typing.get_origin(inner) in _MANY or inner in _MANY
+        object.__setattr__(self, "_many", typing.get_origin(inner) in _MANY or inner in _MANY)
+        object.__setattr__(self, "_json", source == "body" and inner is not bytes)
         if source == "file":
             if inner is not UploadFile and inner != list[UploadFile]:
                 raise DeclarationError(f"{where}: {name} expects UploadFile or list[UploadFile]")
@@ -82,10 +92,8 @@ class Param:
             adapter = TypeAdapter(annotation)
         except Exception as exc:
             raise DeclarationError(f"{where}: cannot validate {name}: {annotation!r}") from exc
-        self._validate = (
-            adapter.validate_json
-            if source == "body" and inner is not bytes
-            else adapter.validate_python
+        object.__setattr__(
+            self, "_validate", adapter.validate_json if self._json else adapter.validate_python
         )
 
     @property
@@ -99,12 +107,13 @@ class Param:
 
         请求是否必须带上它，即它没有默认值。
         """
-        return self.source != "inject" and self.default is _MISSING
+        return self.source not in ("inject", "context") and self.default is _MISSING
 
     def __repr__(self) -> str:
         return f"<Param {self.name} from {self.source}>"
 
 
+@dataclasses.dataclass(frozen=True, slots=True, eq=False, init=False)
 class Endpoint:
     """A bound method, with the plan for calling it from a request.
 
@@ -123,7 +132,8 @@ class Endpoint:
     ``body`` 或 ``Request`` 形参，返回值被忽略。
 
     没有注解的形参按 ``str``。校验交给 pydantic（请求体按它的 JSON 模式，直接校验原始字节）；
-    失败时应答 422，``detail`` 是错误列表。
+    非空 JSON 请求体显式指定不兼容的媒体类型时应答 415。校验失败时应答 422，
+    ``detail`` 是错误列表。外部参数不能直接使用常见可变容器作默认值。
 
     ``async def`` 的方法在事件循环里运行；普通 ``def`` 的方法放进线程池，里面的阻塞调用因此
     不会卡住别的请求。
@@ -142,51 +152,57 @@ class Endpoint:
         ``async def``、有 ``body`` 或 ``Request`` 形参，HTTP 接口有 ``WebSocket`` 形参。
     """
 
-    __slots__ = (
-        "_awaits",
-        "_dump",
-        "_providers",
-        "_validate_response",
-        "call",
-        "method",
-        "name",
-        "params",
-        "path",
-        "returns",
-        "status",
-    )
+    call: Callable[..., Any]
+    method: str
+    path: str
+    status: int
+    name: str
+    params: tuple[Param, ...]
+    returns: Any
+    _awaits: bool
+    _providers: tuple[_Provider, ...]
+    _validate_response: Callable[[Any], Any] | None
+    _dump: Callable[[Any], bytes]
 
     def __init__(
         self, call: Callable[..., Any], route: Route, path: str, path_names: tuple[str, ...]
     ) -> None:
-        self.call = call
-        self.method = route.method
-        self.path = path
-        self.status = route.status
-        self.name = where = getattr(call, "__qualname__", repr(call))
-        self._awaits = inspect.iscoroutinefunction(call)
+        where = getattr(call, "__qualname__", repr(call))
+        awaits = inspect.iscoroutinefunction(call)
         socket = route.method == WEBSOCKET
-        if socket and not self._awaits:
+        if socket and not awaits:
             raise DeclarationError(f"{where}: a WebSocket endpoint must be 'async def'")
         plan = _Plan(socket, path_names, getattr(call, "__self__", None))
-        self.params, hints = plan.parameters(call, where)
-        unbound = [name for name in path_names if name not in plan.bound]
-        if unbound:
-            raise DeclarationError(f"{where}: no parameter for the path parameter {unbound[0]!r}")
-        self._providers = tuple(plan.providers.values())
-        self.returns = hints.get("return", Any)
-        self._validate_response: Callable[[Any], Any] | None = None
+        params, hints = plan.parameters(call, where)
+        for name in path_names:
+            if name not in plan.bound:
+                raise DeclarationError(f"{where}: no parameter for the path parameter {name!r}")
+        returns = hints.get("return", Any)
+        validate = None
+        dump: Callable[[Any], bytes]
         if route.validate_response:
-            if self.returns is Any or self.returns is Response:
+            if returns is Any or returns is Response:
                 raise DeclarationError(f"{where}: validate_response needs a response annotation")
             try:
-                adapter = TypeAdapter(self.returns)
+                adapter = TypeAdapter(returns)
             except Exception as exc:
                 raise DeclarationError(f"{where}: cannot validate return annotation") from exc
-            self._validate_response = adapter.validate_python
-            self._dump: Callable[[Any], bytes] = adapter.dump_json
+            validate = adapter.validate_python
+            dump = adapter.dump_json
         else:
-            self._dump = _dumper(self.returns)
+            dump = _dumper(returns)
+
+        object.__setattr__(self, "call", call)
+        object.__setattr__(self, "method", route.method)
+        object.__setattr__(self, "path", path)
+        object.__setattr__(self, "status", route.status)
+        object.__setattr__(self, "name", where)
+        object.__setattr__(self, "params", params)
+        object.__setattr__(self, "returns", returns)
+        object.__setattr__(self, "_awaits", awaits)
+        object.__setattr__(self, "_providers", tuple(plan.providers.values()))
+        object.__setattr__(self, "_validate_response", validate)
+        object.__setattr__(self, "_dump", dump)
 
     def __repr__(self) -> str:
         return f"<Endpoint {self.method} {self.path} -> {self.name}>"
@@ -198,11 +214,16 @@ class Endpoint:
 
         :raises HTTPError: 422，校验失败。
         """
-        arguments = await self._bind(request)
-        if self._awaits:
-            result = await self.call(**arguments)
+        if not self._awaits:
+            result = await run_sync(self.call, **await self._bind(request))
+        elif self.params:
+            result = await self.call(**await self._bind(request))
         else:
-            result = await run_sync(self.call, **arguments)
+            result = await self.call()
+        return self.response(result)
+
+    def response(self, result: Any) -> Response:
+        """Apply the endpoint's validation and serialization plan."""
         if self._validate_response is not None and not isinstance(result, Response):
             result = self._validate_response(result)
         return respond(result, self.status, self._dump)
@@ -219,26 +240,24 @@ class Endpoint:
     async def _bind(self, connection: Request | WebSocket) -> dict[str, Any]:
         errors: list[dict[str, Any]] = []
         arguments = await _read(self.params, connection, errors)
-        # 先整棵树校验，再按依赖顺序求值。缓存只活在这次调用中，多个形参共用同一个值。
-        inputs = [await _read(p.params, connection, errors) for p in self._providers]
+        # 校验全部输入后再求值。计划中的提供者本身就是其所属 Context 中的键。
+        inputs = [await _read(p.params, connection, errors, p.scope) for p in self._providers]
         if errors:
             raise HTTPError(422, errors)
         if self._providers:
-            resolved: dict[_Provider, Any] = {}
             for provider, values in zip(self._providers, inputs, strict=True):
-                _inject(provider.params, values, resolved)
-                resolved[provider] = await provide(
-                    provider.call, values, connection, provider.scope
-                )
-            _inject(self.params, arguments, resolved)
+                ctx = connection._context(provider.scope)
+                _inject(provider.params, values, ctx)
+                ctx.bind(provider, await provider.resolve(values, ctx))
+            _inject(self.params, arguments, connection._context("call"))
         return arguments
 
 
 @dataclasses.dataclass(eq=False, slots=True)
-class _Provider:
+class _Provider(Key[Any]):
     """One provider in the execution plan, shared by all parameters that request it."""
 
-    call: Callable[..., Any]
+    resolve: Resolver
     scope: Lifetime
     params: tuple[Param, ...]
 
@@ -251,7 +270,7 @@ class _Plan:
 
     def __init__(self, socket: bool, path_names: tuple[str, ...], owner: object) -> None:
         self.socket = socket
-        self.path_names = path_names
+        self.path_names = frozenset(path_names)
         self.owner = owner
         self.bound: set[str] = set()
         self._body: str | None = None
@@ -279,7 +298,7 @@ class _Plan:
             markers = [m for m in getattr(annotation, "__metadata__", ()) if isinstance(m, Inject)]
             annotation, explicit = split_source(annotation, f"{where}.{name}")
             base = base_type(annotation)
-            if explicit and (markers or base is Request or base is WebSocket):
+            if explicit and (markers or base is Request or base is WebSocket or base is Context):
                 raise DeclarationError(f"{where}: conflicting sources for {name}")
             if markers:
                 if len(markers) > 1 or parameter.default is not _MISSING:
@@ -296,6 +315,8 @@ class _Plan:
             if explicit:
                 source = explicit.source
                 alias = explicit.alias or (name.replace("_", "-") if source == "header" else name)
+            elif base is Context:
+                source = "context"
             elif base is Request:
                 source = "request"
             elif base is WebSocket:
@@ -356,25 +377,29 @@ class _Plan:
         self._active.add(key)
         params, _ = self.parameters(call, getattr(call, "__qualname__", repr(call)), marker.scope)
         self._active.remove(key)
-        provider = self.providers[key] = _Provider(call, marker.scope, params)
+        provider = self.providers[key] = _Provider(resolver(call), marker.scope, params)
         return provider
 
 
-def _inject(
-    params: tuple[Param, ...], arguments: dict[str, Any], resolved: dict[_Provider, Any]
-) -> None:
+def _inject(params: tuple[Param, ...], arguments: dict[str, Any], ctx: Context) -> None:
     for param in params:
         if param._provider is not None:
-            arguments[param.name] = resolved[param._provider]
+            arguments[param.name] = ctx.get(param._provider)
 
 
 async def _read(
-    params: tuple[Param, ...], connection: Request | WebSocket, errors: list[dict[str, Any]]
+    params: tuple[Param, ...],
+    connection: Request | WebSocket,
+    errors: list[dict[str, Any]],
+    scope: Lifetime = "call",
 ) -> dict[str, Any]:
     arguments: dict[str, Any] = {}
     for param in params:
         source = param.source
         if source == "inject":
+            continue
+        if source == "context":
+            arguments[param.name] = connection._context(scope)
             continue
         if source in ("request", "websocket"):
             arguments[param.name] = connection
@@ -383,6 +408,8 @@ async def _read(
             assert isinstance(connection, Request)  # WebSocket 接口在建表时就拒绝了 body
             value: Any = await connection.body()
             absent = not value
+            if not absent and param._json:
+                _check_json_media(connection)
         elif source == "path":
             value, absent = connection.path_params[param.alias], False
         elif source == "cookie":
@@ -410,8 +437,6 @@ async def _read(
         if absent:
             if param.required:
                 errors.append({"loc": _loc(param), "msg": "Field required", "type": "missing"})
-            else:
-                arguments[param.name] = param.default
             continue
         try:
             arguments[param.name] = param._validate(value)
@@ -420,6 +445,15 @@ async def _read(
                 loc = [*_loc(param), *item["loc"]]
                 errors.append({"loc": loc, "msg": item["msg"], "type": item["type"]})
     return arguments
+
+
+def _check_json_media(request: Request) -> None:
+    types = request.headers.getlist("content-type")
+    if not types:
+        return
+    media = types[0].partition(";")[0].strip().lower()
+    if len(types) != 1 or (media != _JSON and not _JSON_SUFFIX.fullmatch(media)):
+        raise HTTPError(415)
 
 
 async def invoke(call: Callable[..., Any], /, *args: Any) -> Any:
@@ -432,6 +466,10 @@ async def invoke(call: Callable[..., Any], /, *args: Any) -> Any:
     return await run_sync(call, *args)
 
 
+def _none_status(status: int) -> int:
+    return 204 if status == 200 else status
+
+
 def respond(result: Any, status: int = 200, dump: Callable[[Any], bytes] = to_json) -> Response:
     """Turn what a method returned into a response.
 
@@ -441,7 +479,7 @@ def respond(result: Any, status: int = 200, dump: Callable[[Any], bytes] = to_js
     if isinstance(result, Response):
         return result
     if result is None:
-        return Response(status=204 if status == 200 else status)
+        return Response(status=_none_status(status))
     return Response(dump(result), status=status, media_type=_JSON)
 
 
@@ -453,7 +491,8 @@ def _dumper(annotation: Any) -> Callable[[Any], bytes]:
         adapter = TypeAdapter(annotation)
     except Exception:
         return to_json
-    return lambda value: adapter.dump_json(value, warnings=False)
+    serialize = adapter.serializer.to_json
+    return lambda value: serialize(value, warnings=False)
 
 
 def _loc(param: Param) -> list[str]:

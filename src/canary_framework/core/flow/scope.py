@@ -1,199 +1,251 @@
-"""The shared state of one run.
-
-作用域：一次运行共享的全部状态——实例表、依赖图，以及每个单元在每个阶段上的状态。同一张
-图上的单元共享同一个作用域，因此"每个类型一个实例"由它保证。
-"""
+"""One root, its instances, and the progress of a single lifetime."""
 
 from __future__ import annotations
 
-import enum
+import asyncio
 import inspect
 from asyncio import Future
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
 
-from canary_framework.core.errors import ConstructionError, LifecycleError
+from canary_framework.core.errors import ConstructionError, DeclarationError, LifecycleError
+from canary_framework.core.flow.entry import FINISHED, Entry
+from canary_framework.core.flow.graph import Plan, compile_plan
 from canary_framework.core.meta.dep import SCOPE
-from canary_framework.core.meta.phase import Phase
+from canary_framework.core.meta.phase import Phase, start
 
 
-class State(enum.Enum):
-    """Where a unit stands in one phase.
+class Users:
+    """Count active executions. Only a drain needs a waiter."""
 
-    一个单元在一个阶段上的状态。
-    """
+    __slots__ = ("_idle", "count")
 
-    #: 未进入，或已离开。
-    IDLE = enum.auto()
-    #: 已被一次 enter 认领：在等依赖，或正在运行钩子。
-    ENTERING = enum.auto()
-    #: 钩子全部成功。
-    ENTERED = enum.auto()
-    #: 进入失败或被取消，尚未离开。阶段声明了 ``leave`` 时，失败的单元随即离开。
-    FAILED = enum.auto()
-    #: 正在运行离开钩子。此时它仍在使用自己的依赖。
-    LEAVING = enum.auto()
+    def __init__(self) -> None:
+        self.count = 0
+        self._idle: Future[None] | None = None
 
+    def release(self) -> None:
+        self.count -= 1
+        if not self.count and self._idle is not None:
+            self._idle.set_result(None)
+            self._idle = None
 
-#: 这些状态下，单元正在使用、或还可能使用它的依赖。
-IN_USE = frozenset({State.ENTERING, State.ENTERED, State.FAILED, State.LEAVING})
+    async def wait(self) -> None:
+        if self.count:
+            if self._idle is None:
+                self._idle = asyncio.get_running_loop().create_future()
+            await asyncio.shield(self._idle)
 
 
 @dataclass(slots=True)
-class Track:
-    """One unit's standing in one phase.
+class Timing:
+    """Only diagnostics. Never retain exceptions, tasks or resources here."""
 
-    一个单元在一个阶段上的记录。
-    """
-
-    state: State = State.IDLE
-    #: 进入钩子开始后的单元本身；离开钩子运行时取走。不为 ``None`` 即持有该阶段获取的东西。
-    unit: object | None = None
-    #: 本次进入的结果，依赖者等待它：成功、失败或取消。
-    outcome: Future[None] | None = None
-    #: 进行中的一次离开（含递归尝试依赖），同时离开同一个单元时后到者等待它。
-    leaving: Future[None] | None = None
-
-    # 保留本轮进入和离开结果，只计本单元（不含等待依赖），回滚后仍可诊断。
-    # 不留异常和 traceback，避免长期持有已经释放的资源。
     enter_result: str | None = None
     enter_seconds: float | None = None
+    leave_started: float | None = None
     leave_result: str | None = None
     leave_seconds: float | None = None
 
-    def reset(self) -> None:
-        """Return to idle. A leave still carrying on to the dependencies stays recorded.
-
-        回到空闲。仍在递归尝试依赖的那次离开保留，以便后到者等待。
-        """
-        self.state = State.IDLE
-        self.unit = None
-        self.outcome = None
-
 
 class Scope:
-    """The instances, the dependency graph and every unit's state in every phase.
+    """A single run, owned by the root that created it.
 
-    一次运行共享的状态。
+    已完整进入的层由 depth 表示。只有正在变化的一层需要逐单元记录：
+    partial 中存在该键即承担回收责任，值为真表示已局部就绪。
     """
 
-    __slots__ = ("dependents", "graph", "instances", "keys", "known", "tracks")
+    def __init__(self, root: object) -> None:
+        self._root = root
+        self._instances: dict[type, object] = {}
+        self._keys: dict[int, type] = {}
+        self._provided: dict[type, object] = {}
+        _check_unowned(root)
+        self._attach(type(root), root)
+        self._plan: Plan | None = None
+        self._depth = 0
+        self._partial: dict[type, bool] = {}
+        self._opening: Future[None] | None = None
+        self._managed = False
+        self._sealed = False
+        self._closing: asyncio.Task[list[Exception]] | None = None
+        self._waiters = 0
+        self._hooks: set[asyncio.Task[Any]] = set()
+        self._finishing: set[asyncio.Task[Any]] = set()
+        self._entries: dict[type, dict[Phase, Entry]] = {}
+        self._users: dict[type, Users] = {}
+        self._timings: dict[tuple[type, Phase], Timing] = {}
 
-    def __init__(self) -> None:
-        #: 类型到共享实例。经 :meth:`provide` 登记的实例可以是该类型的子类实例。
-        self.instances: dict[type, object] = {}
-        #: 实例的 ``id`` 到它登记的类型，:meth:`key_of` 据此查找。
-        self.keys: dict[int, type] = {}
-        #: 依赖图：键到它依赖的键。插入顺序是拓扑序（依赖在前），见 ``flow.graph``。
-        self.graph: dict[type, tuple[type, ...]] = {}
-        #: 依赖图的反向边：键到依赖它的键。
-        self.dependents: dict[type, list[type]] = {}
-        #: (键, 阶段名) 到该单元在该阶段上的记录。
-        self.tracks: dict[tuple[type, str], Track] = {}
-        #: 阶段名到在本作用域进入过的阶段，离开时据此找出以它为前驱的阶段。
-        self.known: dict[str, Phase] = {}
+    @property
+    def instances(self) -> Mapping[type, object]:
+        """The graph's instances. Use provide() to install a replacement."""
+        return MappingProxyType(self._instances)
 
-    def track(self, cls: type, phase: Phase) -> Track:
-        """Return *cls*'s record for *phase*, creating an idle one on first use.
+    @property
+    def root(self) -> object:
+        """The only unit allowed to drive this scope."""
+        return self._root
 
-        返回 *cls* 在 *phase* 上的记录，首次取用时为空闲。
-        """
-        key = (cls, phase.name)
-        if (found := self.tracks.get(key)) is None:
-            found = self.tracks[key] = Track()
-        return found
+    @property
+    def graph(self) -> Mapping[type, tuple[type, ...]]:
+        """The read-only unit graph, in dependency order."""
+        return self._plan.graph if self._plan else {}
+
+    @property
+    def ready(self) -> bool:
+        """All stages have entered and shutdown has not begun."""
+        return not self._sealed and self._plan is not None and self._depth == len(self._plan.phases)
+
+    @property
+    def closing(self) -> bool:
+        """Shutdown has been requested. Admission never reopens."""
+        return self._sealed
+
+    def accepting(self, unit: object) -> bool:
+        """Check admission without walking the graph or the phase chain."""
+        return self._accepting(self.key_of(unit), unit)
+
+    def _accepting(self, key: type, unit: object) -> bool:
+        if not self.ready or key not in self.graph or self._instances.get(key) is not unit:
+            return False
+        entries = self._entries.get(key)
+        return not entries or all(entry._active() for entry in entries.values())
 
     def entered(self, phase: Phase) -> dict[type, object]:
-        """Return the units holding what *phase* acquired, dependencies first.
+        """Units holding this stage, including partially acquired resources."""
+        if not self._plan or (index := self._plan.positions.get(phase)) is None:
+            return {}
+        return {
+            key: self._instances[key]
+            for key in self.graph
+            if index < self._depth or (index == self._depth and key in self._partial)
+        }
 
-        返回持有 *phase* 所获取东西的单元：进入钩子开始后、离开之前。依赖在前。
-        """
-        found: dict[type, object] = {}
-        for cls in self.graph:
-            track = self.tracks.get((cls, phase.name))
-            if track is not None and track.unit is not None:
-                found[cls] = track.unit
-        return found
+    def phase_results(self) -> Iterator[tuple[type, str, dict[str, object]]]:
+        """Read-only diagnostic snapshots. Observing an idle scope creates no records."""
+        plan = self._plan
+        if plan is None:
+            return
+        for (key, phase), timing in self._timings.items():
+            index = plan.positions[phase]
+            held = index < self._depth or (index == self._depth and self._partial.get(key, False))
+            if held:
+                state = "entered"
+            elif timing.enter_result is None:
+                state = "entering"
+            elif timing.leave_started is not None and timing.leave_result is None:
+                state = "leaving"
+            elif (self._sealed and key not in self._partial) or index > self._depth:
+                state = "finished"
+            else:
+                state = "failed"
+            users = self._users.get(key) if phase is plan.phases[-1] else None
+            yield (
+                key,
+                phase.name,
+                {
+                    "state": state,
+                    "active_contexts": users.count if users else 0,
+                    "draining": self._sealed and held,
+                    "enter_result": timing.enter_result,
+                    "enter_seconds": timing.enter_seconds,
+                    "leave_result": timing.leave_result,
+                    "leave_seconds": timing.leave_seconds,
+                },
+            )
 
-    def instance(self, cls: type) -> object:
-        """Return the single instance of *cls* in this scope, constructing it on first use.
+    def _compile(self, default: Phase) -> None:
+        # 替身可能改变可达图。验证全部声明及归属后再接管，期间没有 await。
+        try:
+            plan = compile_plan(type(self._root), self.resolve, default)
+            for key, unit in self._provided.items():
+                if key not in plan.graph:
+                    raise DeclarationError(
+                        f"provided {key.__name__} is not reachable from the root"
+                    )
+                _check_unowned(unit)
+            for key, unit in self._provided.items():
+                self._attach(key, unit)
+        except BaseException:
+            # 拒绝在丢失替身后重试同一个根，以免意外启动真实依赖。
+            self._sealed = True
+            self._discard_candidates()
+            raise
+        self._provided.clear()
+        self._plan = plan
 
-        返回 *cls* 在本作用域内的唯一实例。首次取用时无参构造并登记作用域。
-        """
-        unit = self.instances.get(cls)
-        if unit is None:
-            unit = _construct(cls)
-            self.adopt(unit)
-        return unit
+    def _discard_candidates(self) -> None:
+        for key, unit in self._provided.items():
+            if key in self._instances:
+                del self._instances[key]
+                setattr(unit, SCOPE, None)
+            del self._keys[id(unit)]
+        self._provided.clear()
 
-    def adopt(self, unit: object) -> None:
-        """Register *unit* as this scope's instance of its own type.
+    def _acquire(self, key: type) -> object:
+        """Called only for a key selected by the compiled layer."""
+        if key not in self._instances:
+            unit = _construct(key)
+            _check_unowned(unit)
+            self._attach(key, unit)
+        return self._instances[key]
 
-        把 *unit* 登记为本作用域内该类型的实例，并把作用域写到它身上。
-        """
+    def _attach(self, key: type, unit: object) -> None:
         setattr(unit, SCOPE, self)
-        if self.instances.setdefault(type(unit), unit) is unit:
-            self.keys[id(unit)] = type(unit)
+        self._instances[key] = unit
+        self._keys[id(unit)] = key
 
     def provide[T](self, cls: type[T], unit: T) -> None:
-        """Make *unit* this scope's instance of *cls*, before anything constructs one.
-
-        把 *unit* 登记为本作用域内 *cls* 的实例。之后图中所有 ``dep(cls)`` 都取回它，它按
-        自身的类型参与生命周期：运行自己的钩子，进入自己声明的依赖。用于测试替身，或把
-        依赖替换为预先配置好的实例::
-
-            service = UserService()
-            scope_of(service).provide(Database, FakeDatabase())
-            async with service:
-                ...
-
-        :raises TypeError: *unit* 不是 *cls* 的实例。
-        :raises LifecycleError: 本作用域已经有 *cls* 的实例，或 *unit* 已属于另一个作用域。
-        """
+        """Propose a replacement. Only a validated plan takes ownership."""
         if not isinstance(unit, cls):
             raise TypeError(f"provide({cls.__name__}, ...): {unit!r} is not a {cls.__name__}")
-        if cls in self.instances or cls in self.graph:
-            raise LifecycleError(
-                f"provide({cls.__name__}, ...): this scope already has a {cls.__name__}. "
-                f"Provide replacements before the lifecycle begins."
-            )
-        owner = getattr(unit, SCOPE, None)
-        if owner is not None and owner is not self:
-            raise LifecycleError(
-                f"provide({cls.__name__}, ...): {type(unit).__name__} already belongs to another scope"
-            )
-        setattr(unit, SCOPE, self)
-        self.instances[cls] = unit
-        self.keys[id(unit)] = cls
+        if self._plan or self._sealed:
+            raise LifecycleError("provide replacements before the lifecycle begins")
+        if cls in self._instances or cls in self._provided:
+            raise LifecycleError(f"this scope already has a {cls.__name__}")
+        if id(unit) in self._keys:
+            raise LifecycleError("one instance cannot be registered under two keys")
+        _check_unowned(unit)
+        self._provided[cls] = unit
+        self._keys[id(unit)] = cls
 
     def key_of(self, unit: object) -> type:
-        """Return the type *unit* is registered under in this scope.
-
-        返回 *unit* 在本作用域内登记的键。经 :meth:`provide` 登记的替身，键是被替换的类型
-        而不是它自身的类型；未登记时返回它自身的类型。
-        """
-        return self.keys.get(id(unit), type(unit))
+        """The declared type key, including for a provided subclass."""
+        return self._keys.get(id(unit), type(unit))
 
     def resolve(self, cls: type) -> type:
-        """Return the type that will stand in for *cls*: a provided unit's own type, or *cls*.
-
-        返回 *cls* 在本作用域内的实际类型。经 :meth:`provide` 登记过时为登记实例的类型，
-        否则为 *cls* 本身。只读取，不构造。
-        """
-        unit = self.instances.get(cls)
+        """Resolve a key without constructing the unit."""
+        unit = (self._instances if self._plan else self._provided).get(cls)
         return cls if unit is None else type(unit)
 
 
 def scope_of(unit: object) -> Scope:
-    """Return the scope *unit* belongs to, creating one if it has none.
+    """Return the existing scope or establish a fresh root."""
+    scope: Scope | None = getattr(unit, SCOPE, None)
+    return Scope(unit) if scope is None else scope
 
-    返回单元所在的作用域。由使用者自行构造的根单元在第一次取用时得到一个新作用域，
-    并被登记进去。
-    """
-    scope = getattr(unit, SCOPE, None)
-    if scope is None:
-        scope = Scope()
-        scope.adopt(unit)
-    return scope
+
+def _check_unowned(unit: object) -> None:
+    if getattr(unit, SCOPE, None) is not None:
+        raise LifecycleError(f"{type(unit).__name__} already belongs to another scope")
+
+
+def entry_of(unit: object, phase: Phase = start) -> Entry:
+    """Observe local completion. A retained handle remains valid after shutdown."""
+    scope: Scope | None = getattr(unit, SCOPE, None)
+    if scope is not None and (plan := scope._plan) is not None:
+        key = scope.key_of(unit)
+        index = plan.positions.get(phase)
+        if (
+            index is not None
+            and key in plan.graph
+            and scope.instances.get(key) is unit
+            and (index < scope._depth or (index == scope._depth and scope._partial.get(key)))
+        ):
+            return scope._entries.get(key, {}).get(phase, FINISHED)
+    raise LifecycleError(f"{type(unit).__name__} has no ready entry for {phase}")
 
 
 def _construct(cls: type) -> object:

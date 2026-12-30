@@ -83,9 +83,10 @@ Dependencies exist from @init onward, not in __init__.
 
 ## Scopes: one scope is one graph
 
-The state one run shares lives in a `Scope`. It is created by the **first unit to be driven**,
-which is that graph's root; every other instance is constructed by the framework and registered
-into the same scope.
+A `Scope` holds the state shared by one run. Calling `scope_of(root)` or driving an unattached
+unit establishes it as the root. Reading `dep` never constructs a unit. During initialization
+the scheduler claims reachable replacements and constructs the remaining units in dependency
+order. Creating the scope alone does not make dependencies available.
 
 ### How many copies of the configuration? {#sharing}
 

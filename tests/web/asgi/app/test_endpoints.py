@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from dataclasses import FrozenInstanceError
 
 import pytest
 from pydantic import BaseModel
@@ -35,7 +36,7 @@ class NewReader(BaseModel):
 
 class ReaderApi(Router, prefix="/readers"):
     @get
-    async def search(self, keyword: str | None = None, tag: list[str] = []) -> list[Reader]:  # noqa: B006
+    async def search(self, keyword: str | None = None, tag: tuple[str, ...] = ()) -> list[Reader]:
         """按关键字找读者。
 
         第二段不进摘要。
@@ -116,7 +117,7 @@ async def test_params_say_where_each_value_comes_from() -> None:
         ]
         assert described == [
             ("keyword", "query", str | None, False),
-            ("tag", "query", list[str], False),
+            ("tag", "query", tuple[str, ...], False),
         ]
         assert by_name["ReaderApi.search"].params[0].default is None
 
@@ -168,5 +169,15 @@ async def test_openapi_preserves_nested_routes_and_query_defaults() -> None:
         "type": "array",
         "items": {"$ref": "#/components/schemas/Reader"},
     }
-    assert set(paths["/api/readers"]["post"]["responses"]) == {"201", "422"}
+    assert set(paths["/api/readers"]["post"]["responses"]) == {"201", "415", "422"}
     assert set(paths["/api/readers/{reader_id}"]["delete"]["responses"]) == {"204", "422"}
+
+
+async def test_documentation_cannot_rewrite_the_dispatch_plan() -> None:
+    async with Library() as app:
+        create = next(e for e in app.endpoints if e.name == "ReaderApi.create")
+        with pytest.raises(FrozenInstanceError):
+            create.status = 500  # type: ignore[misc]
+        with pytest.raises(FrozenInstanceError):
+            create.params[0].source = "query"  # type: ignore[misc]
+        assert create.status == 201 and create.params[0].source == "body"

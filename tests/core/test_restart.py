@@ -1,141 +1,94 @@
-"""再次进入：回收之后可以重新启动，失败之后可以重试。"""
+"""A terminal instance cannot be reused. Check every short sequence against an independent model."""
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
-from canary_framework import Canary, LifecycleError, Phase, dep, enter, init, start, stop
+from canary_framework import Canary, LifecycleError, init, scope_of, start, stop
 
 pytestmark = pytest.mark.functional
 
 
-async def test_a_stopped_graph_starts_again_without_rerunning_init() -> None:
-    seen: list[str] = []
+async def test_single_lifetime_automaton() -> None:
+    log: list[str] = []
 
-    class Database(Canary):
+    class Unit(Canary):
         @init
-        def load(self) -> None:
-            seen.append("init")
+        def prepare(self) -> None:
+            log.append("init")
 
         @start
-        def connect(self) -> None:
-            seen.append("start")
+        def open(self) -> None:
+            log.append("start")
 
         @stop
         def close(self) -> None:
-            seen.append("stop")
+            log.append("stop")
+
+    # 0 未进入，1 已初始化，2 已就绪，3 终态。缺失的迁移须被拒绝。
+    transitions = {
+        "init": {0: 1, 1: 1},
+        "start": {1: 2, 2: 2},
+        "stop": {0: 3, 1: 3, 2: 3, 3: 3},
+    }
+    for sequence in itertools.product(transitions, repeat=6):
+        unit = Unit()
+        state = 0
+        log.clear()
+        expected = []
+        for operation in sequence:
+            act = getattr(unit, operation)
+            if state not in transitions[operation]:
+                with pytest.raises(LifecycleError):
+                    await act()
+            else:
+                next_state = transitions[operation][state]
+                if next_state == state + 1:
+                    expected.append(operation)
+                state = next_state
+                await act()
+            assert log == expected, sequence
+            assert scope_of(unit).ready == (state == 2)
+            assert scope_of(unit).closing == (state == 3)
+        await unit.stop()
+
+
+@pytest.mark.parametrize("fail_init", [True, False])
+async def test_a_failed_lifetime_can_only_be_retried_on_a_fresh_instance(fail_init: bool) -> None:
+    calls: list[str] = []
 
     class Service(Canary):
-        database = dep(Database)
+        fail = True
 
-    service = Service()
-    async with service:
-        pass
-    async with service:
-        pass
-
-    assert seen == ["init", "start", "stop", "start", "stop"]
-
-
-async def test_a_failed_start_can_be_retried_after_stop() -> None:
-    attempts: list[int] = []
-
-    class Flaky(Canary):
-        @start
-        def connect(self) -> None:
-            attempts.append(len(attempts))
-            if len(attempts) == 1:
-                raise RuntimeError("boom")
-
-    class Service(Canary):
-        flaky = dep(Flaky)
-
-    service = Service()
-    with pytest.raises(RuntimeError, match="boom"):
-        async with service:
-            pass
-
-    async with service:
-        pass
-
-    assert attempts == [0, 1]
-
-
-async def test_a_failed_init_can_be_retried_and_start_waits_for_it() -> None:
-    attempts: list[int] = []
-
-    class Flaky(Canary):
         @init
-        def load(self) -> None:
-            attempts.append(len(attempts))
-            if len(attempts) == 1:
-                raise RuntimeError("boom")
+        def prepare(self) -> None:
+            calls.append("init")
+            if self.fail and fail_init:
+                raise RuntimeError("failed")
 
-    class Service(Canary):
-        flaky = dep(Flaky)
-
-    service = Service()
-    with pytest.raises(RuntimeError, match="boom"):
-        await service.init()
-    with pytest.raises(LifecycleError, match="@init has not run"):
-        await service.start()
-
-    await service.init()
-    await service.start()
-    await service.stop()
-
-    assert attempts == [0, 1]
-
-
-async def test_a_failed_start_releases_itself_so_retrying_needs_no_stop() -> None:
-    stopped: list[str] = []
-    attempts: list[int] = []
-
-    class Flaky(Canary):
         @start
-        def connect(self) -> None:
-            attempts.append(len(attempts))
-            if len(attempts) == 1:
-                raise RuntimeError("boom")
+        def open(self) -> None:
+            calls.append("start")
+            if self.fail:
+                raise RuntimeError("failed")
 
         @stop
         def close(self) -> None:
-            stopped.append("flaky")
+            calls.append("stop")
 
-    class Service(Canary):
-        flaky = dep(Flaky)
-
-    service = Service()
-    await service.init()
-    with pytest.raises(RuntimeError):
-        await service.start()
-    assert stopped == ["flaky"], "the failed start released what it had entered"
-
-    await service.start()
-    await service.stop()
-    assert stopped == ["flaky", "flaky"], "every entry into @start is paired with one @stop"
-
-
-async def test_a_phase_that_requires_start_must_run_again_after_a_restart() -> None:
-    serve = Phase("serve", after=start)
-    seen: list[str] = []
-
-    class Server(Canary):
-        @serve
-        def listen(self) -> None:
-            seen.append("serve")
-
-    server = Server()
-    await server.init()
-    await server.start()
-    await enter(server, serve)
-    await server.stop()
-
-    with pytest.raises(LifecycleError, match="@start has not run"):
-        await enter(server, serve)
-
-    await server.start()
-    await enter(server, serve)
-    await server.stop()
-
-    assert seen == ["serve", "serve"]
+    unit = Service()
+    with pytest.raises(RuntimeError, match="failed"):
+        async with unit:
+            pytest.fail("startup should have failed")
+    expected = ["init"] if fail_init else ["init", "start", "stop"]
+    assert calls == expected
+    for action in (unit.init, unit.start, unit.__aenter__):
+        with pytest.raises(LifecycleError):
+            await action()
+    await unit.stop()
+    Service.fail = False
+    async with Service():
+        pass
+    assert calls == [*expected, "init", "start", "stop"]

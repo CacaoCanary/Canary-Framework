@@ -10,23 +10,31 @@ what creates the database and what closes it.
 pip install canary-framework
 ```
 
+Upgrading an existing project? Check the [1.x → 2.0 migration guide](whats-new.md). A stopped instance cannot be restarted.
+
 The default install is equivalent to `[core]`. It uses only the standard library and includes
 the [testing helpers](extensions/test.md) `running()` and `unit()`.
 
 ??? info "Which extra should I install?"
+    To run the examples from a 2.0 checkout, run `pip install .` in the repository root. Keep the extras when installing locally, as in `pip install ".[web,cloud]"`.
+
     | Extra | Use it to |
     | --- | --- |
     | `[config]` | Load [settings](extensions/config.md) from files and environment variables. |
     | `[app]` | Build an [ASGI application](extensions/app.md) with uploads and OpenAPI. |
     | `[server]` | Run an existing ASGI app with [Server](extensions/server.md). |
-    | `[web]` | Use `app` and `server` together. |
-    | `[all]` | Install every runtime feature, `web` plus `config`. |
+    | `[web]` | Serve incoming requests with `app` and `server`. |
+    | `[cloud]` | Make [outbound HTTP calls](extensions/client.md) without ASGI. |
+    | `[all]` | Install every runtime feature, including `web`, `cloud` and `config`. |
     | `[docs]` | Build this documentation locally. |
     | `[test]` | Run core tests. |
     | `[dev]` | Install `all`, `test` and development tools. Add `docs` for documentation. |
 
+    Combine extras as needed. Use `[web,cloud]` to run a server and call peers, or
+    `[app,cloud]` for the ASGI app and client alone. Try the [gateway example](extensions/client.md#gateway).
+
     ```bash
-    pip install "canary-framework[web]"
+    pip install "canary-framework[web,cloud]"
     pip install "canary-framework[dev,docs]"
     ```
 
@@ -139,7 +147,7 @@ cleanup if your query raises. Skipping `init()` raises `LifecycleError`.
 | Ask yourself | Where | Why |
 | --- | --- | --- |
 | Do I only need default values? | No-argument construction | Dependencies are still unavailable. |
-| Is this value valid after a restart? | `@init` | The graph retains initialization results across restarts. |
+| When do I load settings? | `@init` | Every fresh graph initializes its dependencies. |
 | Do I need to acquire the resource on every run? | `@start` | A closed connection needs replacing. |
 | What happens if startup fails halfway? | `@stop` | Release only acquired resources and clear their handles. |
 
@@ -153,12 +161,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-service = UserService()
-
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    async with service:
+async def lifespan(app: FastAPI):
+    async with UserService() as service:
+        app.state.service = service
         yield
 
 

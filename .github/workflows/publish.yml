@@ -74,13 +74,13 @@ jobs:
         run: grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no [$VERSION] section"; exit 1; }
 
       - name: Lint
-        run: uv run ruff check src/ tests/
+        run: uv run ruff check src/ tests/ benchmarks/
 
       - name: Format check
-        run: uv run ruff format --check src/ tests/
+        run: uv run ruff format --check src/ tests/ benchmarks/
 
       - name: Type check
-        run: uv run mypy src/ tests/
+        run: uv run mypy
 
       - name: Test
         run: uv run pytest --cov=src/canary_framework --cov-fail-under=95

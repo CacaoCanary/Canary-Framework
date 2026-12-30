@@ -120,7 +120,7 @@ asyncio.run(main())
 
 这里在根单元上控制就绪状态，确保两个端口都监听之后才就绪。主动摘流时，先调
 `monitor.set_ready(False)`，等上游停止发送流量后再停机。这个开关只控制就绪探针，
-应用仍需决定是否接收新任务。开关跨重启保留。
+应用仍需决定是否接收新任务。每个新实例拥有独立的开关。
 
 | GET 或 HEAD | 行为 |
 |---|---|
@@ -140,10 +140,20 @@ asyncio.run(main())
 `True` 才能通过。超时或抛出异常时只公开 `{"ready": false}`。统一超时由
 `monitor.check_timeout` 指定，默认 1 秒。阻塞式驱动也应自行设置超时，取消等待无法终止运行中的线程。
 
+每个检查在 `Context(scope.root)` 中运行。这样检查 `self.db.ping` 时，哪怕数据库与监控单元
+同属一个根、互相没有直接依赖，根也会等检查结束才开始回收。独立根的资源需要另行登记。
+超时立即返回未就绪。旧检查仍在退出时，后续探针也返回未就绪，避免堆积更多检查。
+停机要等同步线程实际返回，因此驱动超时也决定了最慢的停机路径。
+
 ## 请求标识和完成事件
 
+`canary_framework.web` 和 `canary_framework.web.asgi.app` 导出同一个 `request_id()`，
+读取核心 `REQUEST_ID` 的当前绑定。
+[HTTP 客户端](client.md)可以按目标服务选择是否转发这个标识。
+
 HTTP 请求与 WebSocket 连接都可以通过 `request_id()` 和 `scope["canary.request_id"]`
-取到关联标识。请求上下文之外 `request_id()` 返回 `None`，派生任务会继承创建时的上下文。
+取到关联标识。请求上下文之外 `request_id()` 返回 `None`。
+派生任务可以读取继承的[执行上下文](../context.md)，该执行结束后再读取只会得到 `None`。
 请求只携带一个符合 `[A-Za-z0-9._:-]{1,128}` 的 `X-Request-ID` 时会沿用它，其余情况生成新标识。
 标识只用于关联日志。HTTP 响应和支持自定义响应头的 WebSocket 握手都会带上这个头。
 
@@ -164,6 +174,9 @@ HTTP 请求与 WebSocket 连接都可以通过 `request_id()` 和 `scope["canary
 按协议、方法、路由模板、状态码和结果分组。未应答的状态码记为 0，未匹配路由用
 `<unmatched>`。每个 Monitor 默认保留 1024 个组合，达到 `max_series` 后新增组合按协议归入
 `<overflow>`。数据保留到作用域销毁，多进程部署时每个进程有各自的统计。
+
+快照中的 `active_contexts` 是直接登记到该单元的执行数，依赖不会重复计数。
+`draining` 表示单元已拒绝新执行，正在等待现有执行结束。
 
 `monitor.snapshot()` 返回按依赖在前排列的单元列表，图内编号可区分同名类。每个阶段记录当前
 `state`，最近一次的 `enter_result`、`leave_result` 和对应的 `enter_seconds`、`leave_seconds`。

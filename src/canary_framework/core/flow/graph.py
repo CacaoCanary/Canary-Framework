@@ -1,75 +1,103 @@
-"""The dependency graph of one scope.
-
-依赖图：节点是单元在作用域内的键，边来自 ``dep()`` 声明，并按 :meth:`Scope.provide` 的替换
-解析。图是静态的——``dep()`` 是类上的声明，替换只能在生命周期开始之前登记——因此一个节点
-第一次被进入时，连同它的全部依赖一起加入，此后不再变化。
-
-环在加入时检测，早于任何钩子运行。节点在它的依赖全部加入之后才加入，因此
-``scope.graph`` 的插入顺序本身就是一个拓扑序：依赖在前，依赖者在后。
-"""
+"""Compile the reachable unit DAG and its single stage chain before running hooks."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
+from types import MappingProxyType
+from typing import NamedTuple
 
-from canary_framework.core.errors import CircularDependencyError
-from canary_framework.core.flow.scope import Scope
-from canary_framework.core.meta.introspect import deps_of
+from canary_framework.core.errors import CircularDependencyError, DeclarationError
+from canary_framework.core.meta.introspect import declaration_of
+from canary_framework.core.meta.phase import TARGET, Phase
 
 
-def include(scope: Scope, root: type) -> None:
-    """Add *root* and everything it depends on to *scope*'s graph.
+class Plan(NamedTuple):
+    graph: MappingProxyType[type, tuple[type, ...]]
+    dependents: Mapping[type, tuple[type, ...]]
+    phases: tuple[Phase, ...]
+    positions: Mapping[Phase, int]
 
-    把 *root* 及其全部依赖加入依赖图。迭代的深度优先遍历，不受递归上限约束；依赖按声明
-    顺序访问，因此互不依赖的单元按声明顺序排列。发现环时抛出，且不改动已有的图。
 
-    :raises CircularDependencyError: 依赖成环，异常携带从 *root* 出发走到环上的路径。
-    """
-    graph = scope.graph
-    if root in graph:
-        return
-    found: dict[type, tuple[type, ...]] = {}
-    path: list[type] = []
-    on_path: set[type] = set()  # 与 path 同步，成员判断不随深度变慢
+def compile_plan(root: type, resolve: Callable[[type], type], default: Phase) -> Plan:
+    """节点按 DFS 后序加入，插入顺序即拓扑序。替身保留原键，提供实际声明。"""
+    graph: dict[type, tuple[type, ...]] = {}
+    users: dict[type, list[type]] = {}
+    path: dict[type, tuple[type, ...]] = {}
     stack: list[tuple[type, Iterator[type]]] = []
+    targets = {default: root}
+    marked: set[Phase] = set()
 
-    def visit(cls: type) -> None:
-        found[cls] = deps_of(scope.resolve(cls))
-        path.append(cls)
-        on_path.add(cls)
-        stack.append((cls, iter(found[cls])))
+    def visit(key: type) -> None:
+        cls = resolve(key)
+        declaration = declaration_of(cls)
+        marked.update(declaration.hooks)
+        targets.setdefault(getattr(cls, TARGET, default), cls)
+        path[key] = declaration.deps
+        stack.append((key, iter(declaration.deps)))
 
     visit(root)
-    added: dict[type, None] = {}  # 有序集合：插入顺序即后序，依赖先于依赖者
     while stack:
-        cls, pending = stack[-1]
+        key, pending = stack[-1]
         for dependency in pending:
-            if dependency in graph or dependency in added:
-                continue
-            if dependency in on_path:
+            if dependency in path:
                 raise CircularDependencyError((*path, dependency))
-            visit(dependency)
-            break
+            if dependency not in graph:
+                visit(dependency)
+                break
         else:
             stack.pop()
-            on_path.discard(path.pop())
-            added[cls] = None
-    for cls in added:
-        graph[cls] = found[cls]
-        for dependency in found[cls]:
-            scope.dependents.setdefault(dependency, []).append(cls)
+            graph[key] = path.pop(key)
+            for dependency in graph[key]:
+                users.setdefault(dependency, []).append(key)
+
+    phases = _chain(targets, marked)
+    return Plan(
+        MappingProxyType(graph),
+        MappingProxyType({key: tuple(edges) for key, edges in users.items()}),
+        phases,
+        MappingProxyType({phase: i for i, phase in enumerate(phases)}),
+    )
 
 
-def closure(scope: Scope, root: type) -> list[type]:
-    """Return *root* and everything it depends on, in topological order (dependencies first).
+def _chain(targets: dict[Phase, type], marked: set[Phase]) -> tuple[Phase, ...]:
+    """前驱唯一。记录每个阶段的深度一次，最深目标的祖先必须包含全部目标。"""
+    names: dict[str, Phase] = {}
+    depth: dict[Phase, int] = {}
+    exits: dict[Phase, Phase] = {}
 
-    返回 *root* 及其全部依赖，依赖在前。*root* 须已加入依赖图。
-    """
-    reached: set[type] = set()
-    todo = [root]
-    while todo:
-        cls = todo.pop()
-        if cls not in reached:
-            reached.add(cls)
-            todo.extend(scope.graph[cls])
-    return [cls for cls in scope.graph if cls in reached]
+    def register(stage: Phase) -> None:
+        if names.setdefault(stage.name, stage) is not stage:
+            raise DeclarationError(f"conflicting declarations of {stage}")
+
+    for stage in marked.union(targets):
+        path: dict[Phase, None] = {}
+        phase: Phase | None = stage
+        while phase is not None and phase not in depth:
+            if phase in path:
+                raise DeclarationError(f"cycle in phase chain at {phase}")
+            register(phase)
+            path[phase] = None
+            if (exit_phase := phase.leave) is not None:
+                register(exit_phase)
+                if exit_phase.after or exit_phase.leave or exit_phase in exits:
+                    raise DeclarationError(f"{phase}: invalid or shared leave phase {exit_phase}")
+                exits[exit_phase] = phase
+            phase = phase.after
+        size = depth[phase] if phase else 0
+        for item in reversed(path):
+            size += 1
+            depth[item] = size
+
+    for stage in depth:
+        if stage.after in exits or (stage in exits and stage in targets):
+            raise DeclarationError(f"{stage}: a leave phase cannot be entered")
+
+    phase = max(targets, key=depth.__getitem__)
+    chain: list[Phase] = []
+    while phase is not None:
+        chain.append(phase)
+        phase = phase.after
+    if targets.keys() - set(chain):
+        detail = ", ".join(f"{cls.__name__} requires {p}" for p, cls in targets.items())
+        raise DeclarationError(f"incompatible lifecycle targets: {detail}")
+    return tuple(reversed(chain))

@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import reduce
+from operator import or_
 from types import UnionType
 from typing import Annotated, Any, ClassVar, Union, get_args, get_origin
 
@@ -94,7 +96,8 @@ def non_nullable(annotation: Any) -> Any:
         base, *metadata = get_args(annotation)
         return Annotated[non_nullable(base), *metadata]
     if get_origin(annotation) in (Union, UnionType):
-        rest = [item for item in get_args(annotation) if item is not type(None)]
-        if len(rest) == 1:
-            return rest[0]
+        args = get_args(annotation)
+        if type(None) in args:
+            rest = tuple(item for item in args if item is not type(None))
+            return reduce(or_, rest)
     return annotation

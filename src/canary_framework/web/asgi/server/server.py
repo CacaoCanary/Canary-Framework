@@ -9,16 +9,50 @@ import asyncio
 import contextlib
 import os
 import socket
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping
 from typing import Any, ClassVar
 
 import uvicorn
+from uvicorn.protocols.http.auto import AutoHTTPProtocol
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
-from canary_framework.core import Canary, LifecycleError, deps_of, scope_of, start, stop
-from canary_framework.web.asgi import Application, dispatch
+from canary_framework.core import (
+    Canary,
+    LifecycleError,
+    Phase,
+    Running,
+    Scope,
+    deps_of,
+    scope_of,
+    start,
+    stop,
+)
+from canary_framework.web.asgi import Application, connection_context, dispatch
+from canary_framework.web.asgi.server.http import BufferedH11
 
 #: 不能当作类参数传给 uvicorn 的选项：它们在这里另有归属。
 _OWNED = frozenset({"app", "host", "port", "uds", "fd", "reload", "workers"})
+
+
+type _Message = MutableMapping[str, Any]
+
+
+def _connections(app: Application) -> Application:
+    """Give even a plain ASGI application a fresh execution per connection."""
+
+    async def serve(
+        scope: _Message,
+        receive: Callable[[], Awaitable[_Message]],
+        send: Callable[[_Message], Awaitable[None]],
+    ) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await app(scope, receive, send)
+            return
+        # Server 的 @stop 要先通知长连接关闭，连接不能阻塞该钩子的进入。
+        async with connection_context(scope):
+            await app(scope, receive, send)
+
+    return serve
 
 
 class Server(Canary):
@@ -50,7 +84,7 @@ class Server(Canary):
       ``OSError``，已启动的依赖照常回收。
     - ``@stop`` 停止接收新连接，等在途请求结束。
 
-    类参数原样传给 ``uvicorn.Config``，子类继承父类的全部类参数，只覆盖自己写出的那些::
+    除生命周期目标 target 外，类参数原样传给 ``uvicorn.Config``，子类继承父类的全部类参数，只覆盖自己写出的那些::
 
         class Gateway(Server, timeout_graceful_shutdown=10, proxy_headers=True):
             api = dep(LibraryApi)
@@ -89,8 +123,8 @@ class Server(Canary):
     _socket: socket.socket | None = None
     _declared: int | None = None
 
-    def __init_subclass__(cls, **options: Any) -> None:
-        super().__init_subclass__()
+    def __init_subclass__(cls, *, target: Phase | None = None, **options: Any) -> None:
+        super().__init_subclass__(target=target)
         owned = sorted(_OWNED & options.keys())
         if owned:
             raise TypeError(
@@ -107,7 +141,7 @@ class Server(Canary):
         """
         own: Application | None = getattr(self, "app", None)
         if own is not None:
-            return own
+            return _connections(own)
         instances = scope_of(self).instances
         routes: dict[str, Application] = {}
         for cls in deps_of(type(self)):
@@ -127,10 +161,21 @@ class Server(Canary):
                 f"(callable, with a path attribute), "
                 f"or assign self.app in an @init hook."
             )
-        return dispatch(routes)
+        # 唯一根应用若在入口自行建立连接上下文，外面没有其他使用者。
+        # 第三方应用、覆盖入口的子类和显式 lifespan 仍按原协议分发。
+        if (
+            len(routes) == 1
+            and "/" in routes
+            and self.__canary_server__.get("lifespan", "off") == "off"
+        ):
+            root = routes["/"]
+            cls = type(root)
+            if getattr(cls, "__canary_connection__", None) is cls.__call__:
+                return root
+        return _connections(dispatch(routes))
 
     @start
-    async def _listen(self) -> None:
+    async def _listen(self) -> Running:
         app = self._application()
         # 自己绑定：交给 uvicorn 绑定的话，端口被占用时它直接 sys.exit，绕过失败回收。
         sock = self._socket = _bind(self.host, self.port)
@@ -139,7 +184,9 @@ class Server(Canary):
         # WebSocket 默认用 wsproto：uvicorn 的 websockets-sansio 实现在应用以 HTTP 响应拒绝握手
         # 时，误报一条 "ASGI callable returned without completing handshake." 的错误日志。
         options = {"log_config": None, "lifespan": "off", "ws": "wsproto", **self.__canary_server__}
-        server = self._uvicorn = _Uvicorn(uvicorn.Config(app, **options))
+        if "http" not in options and AutoHTTPProtocol is H11Protocol:
+            options["http"] = BufferedH11
+        server = self._uvicorn = _Uvicorn(uvicorn.Config(app, **options), scope_of(self))
         serving = self._serving = asyncio.create_task(server.serve(sockets=[sock]))
         ready = asyncio.create_task(server.ready.wait())
         try:
@@ -154,17 +201,20 @@ class Server(Canary):
             serving.result()
             raise RuntimeError(f"{type(self).__name__}: the server exited while starting")
 
+        return Running(serving)
+
     @stop
     async def _close(self) -> None:
         server, serving, sock = self._uvicorn, self._serving, self._socket
         self._uvicorn = self._serving = self._socket = None
         if self._declared is not None:
-            # 还原声明的端口：否则 ``port = 0`` 的服务器重启时会去绑上次分到的那个。
             self.port, self._declared = self._declared, None
         try:
             if server is not None and serving is not None:
                 server.should_exit = True
-                await serving
+                # 已经结束的任务把错误交给监听阶段的 Entry，避免停机再次覆盖原异常。
+                if not serving.done():
+                    await serving
         finally:
             # 等待在途请求时被取消，套接字也要关掉。
             if sock is not None:
@@ -174,9 +224,14 @@ class Server(Canary):
 class _Uvicorn(uvicorn.Server):
     """uvicorn 的服务器，加一个"已开始服务"的事件，并且不接管信号。"""
 
-    def __init__(self, config: uvicorn.Config) -> None:
+    def __init__(self, config: uvicorn.Config, scope: Scope) -> None:
         super().__init__(config)
+        self._scope = scope
         self.ready = asyncio.Event()
+
+    async def on_tick(self, counter: int) -> bool:
+        # 扩展阶段可能先于 @stop 等待连接归还。利用协议循环提前通知长连接关闭。
+        return self._scope.closing or await super().on_tick(counter)
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         try:

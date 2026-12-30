@@ -1,4 +1,4 @@
-"""stop() 是单元的动作：先停自己，再停不再被需要的依赖；仍被依赖时拒绝。"""
+"""只有根能停止，所有使用者先于其依赖退出。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pytest
 from canary_framework import (
     Canary,
     CircularDependencyError,
+    Context,
     LifecycleError,
     dep,
     init,
@@ -48,84 +49,39 @@ async def test_stopping_the_root_reclaims_the_whole_graph_in_reverse() -> None:
     assert log == ["service.stop", "database.stop", "config.stop"]
 
 
-async def test_stopping_a_unit_still_in_use_is_skipped() -> None:
-    log: list[str] = []
-    c = tracked("c", log)
-    a = tracked("a", log, c)
-    b = tracked("b", log, c)
-    x = tracked("x", log, a, b)
-
-    root = x()
-    async with root:
-        log.clear()
-        await root.d0.stop()  # type: ignore[attr-defined]  # a：仍被 x 使用
-        assert log == [], "a is used by x, and c by a and b: nothing stops"
-    assert log == ["x.stop", "a.stop", "b.stop", "c.stop"]
-
-
-async def test_stopping_a_unit_and_its_user_together_stops_each_once() -> None:
-    log: list[str] = []
-    c = tracked("c", log)
-    a = tracked("a", log, c)
-    b = tracked("b", log, c)
-    x = tracked("x", log, a, b)
-
-    root = x()
-    await root.init()
-    await root.start()
-    log.clear()
-    await asyncio.gather(root.d0.stop(), root.stop())  # type: ignore[attr-defined]
-
-    assert sorted(log) == ["a.stop", "b.stop", "c.stop", "x.stop"]
-    assert log[0] == "x.stop" and log[-1] == "c.stop"
-
-
-async def test_a_unit_started_on_its_own_can_be_stopped_on_its_own() -> None:
-    log: list[str] = []
-    config = tracked("config", log)
-    database = tracked("database", log, config)
-    service = tracked("service", log, database)
-
-    root = service()
-    await root.init()
-    db = root.d0  # type: ignore[attr-defined]
-    await db.start()
-    await db.stop()
-
-    assert log == ["config.start", "database.start", "database.stop", "config.stop"]
-
-
-async def test_a_shared_dependency_stays_until_its_last_user_stops() -> None:
+async def test_only_the_root_can_drive_a_shared_graph() -> None:
     log: list[str] = []
     shared = tracked("shared", log)
     left = tracked("left", log, shared)
     right = tracked("right", log, shared)
-    root_cls = tracked("root", log, left, right)
-
-    root = root_cls()
+    root = tracked("root", log, left, right)()
     await root.init()
-    await root.d0.start()  # type: ignore[attr-defined]
-    await root.d1.start()  # type: ignore[attr-defined]
+    child: Canary = root.d0  # type: ignore[attr-defined]
+    for action in (child.init, child.start, child.stop, child.__aenter__):
+        with pytest.raises(LifecycleError, match="root"):
+            await action()
+    assert not log
+    await root.start()
+    assert log.count("shared.start") == 1
     log.clear()
+    results = await asyncio.gather(child.stop(), root.stop(), root.stop(), return_exceptions=True)
+    assert isinstance(results[0], LifecycleError)
+    assert list(results[1:]) == [None, None]
+    assert log[0] == "root.stop" and log[-1] == "shared.stop"
+    assert sorted(log[1:-1]) == ["left.stop", "right.stop"]
 
-    await root.d0.stop()  # type: ignore[attr-defined]
-    assert log == ["left.stop"], "right still needs shared"
-    await root.d1.stop()  # type: ignore[attr-defined]
-    assert log == ["left.stop", "right.stop", "shared.stop"]
 
-
-async def test_a_unit_started_directly_inside_a_graph_stops_with_its_root() -> None:
+async def test_a_dependency_type_can_be_the_root_of_a_fresh_graph() -> None:
     log: list[str] = []
     config = tracked("config", log)
-    metrics = tracked("metrics", log, config)
-    service = tracked("service", log, metrics)
-
-    root = service()
-    async with root:
-        await root.d0.start()  # type: ignore[attr-defined]  # 已在运行：空操作
+    database = tracked("database", log, config)
+    service = tracked("service", log, database)
+    async with service() as root, database() as independent:
+        assert independent is not root.d0  # type: ignore[attr-defined]
         log.clear()
-
-    assert log == ["service.stop", "metrics.stop", "config.stop"]
+        await independent.stop()
+        assert log == ["database.stop", "config.stop"]
+    assert log[2:] == ["service.stop", "database.stop", "config.stop"]
 
 
 async def test_independent_units_stop_concurrently() -> None:
@@ -160,9 +116,11 @@ async def test_a_provided_substitute_is_started_and_stopped_under_the_type_it_re
     substitute = fake_database()
     scope_of(root).provide(database, substitute)
     await root.init()
-    await substitute.start()
+    with pytest.raises(LifecycleError):
+        await substitute.start()
+    await root.start()
     assert database in scope_of(root).entered(start)
-    await substitute.stop()
+    await root.stop()
     assert not scope_of(root).entered(start)
 
 
@@ -196,8 +154,10 @@ async def test_a_missing_predecessor_is_reported_before_any_hook_runs() -> None:
     service = tracked("service", log, config)
 
     root = service()
-    only_config = scope_of(root).instance(config)
-    await only_config.init()  # type: ignore[attr-defined]  # 只初始化了 config
+    scope = scope_of(root)
+    with pytest.raises(LifecycleError):
+        _ = root.d0  # type: ignore[attr-defined]
+    assert config not in scope.instances
     with pytest.raises(LifecycleError, match="@init has not run"):
         await root.start()
     assert log == [], "config did not start while service could not"
@@ -231,8 +191,9 @@ async def test_a_failed_start_releases_itself_then_what_its_users_acquired() -> 
     with pytest.raises(RuntimeError, match="b failed"):
         await root.start()
 
-    # b 立即回滚自己；x 依赖不足，不启动，释放它占用的 a；最后没人使用 c
-    assert log == ["c.start", "a.start", "b.start", "b.stop", "a.stop", "c.stop"]
+    assert log[:3] == ["c.start", "a.start", "b.start"]
+    assert sorted(log[3:-1]) == ["a.stop", "b.stop"]
+    assert log[-1] == "c.stop"
     assert not scope_of(root).entered(start), "nothing is left running"
 
 
@@ -302,11 +263,11 @@ async def test_a_cancelled_start_releases_what_it_acquired() -> None:
     assert log == ["fast.start", "hanging.start", "hanging.stop", "fast.stop"]
 
 
-async def test_a_custom_phase_with_undo_is_rolled_back_on_failure() -> None:
-    from canary_framework import Phase, enter
+async def test_a_partial_phase_is_released_on_failure() -> None:
+    from canary_framework import Phase
 
     rollback = Phase("rollback")
-    migrate = Phase("migrate", after=init, leave=rollback)
+    migrate = Phase("migrate", after=start, leave=rollback)
     log: list[str] = []
 
     class Schema(Canary):
@@ -318,7 +279,7 @@ async def test_a_custom_phase_with_undo_is_rolled_back_on_failure() -> None:
         def revert(self) -> None:
             log.append("schema.rollback")
 
-    class Data(Canary):
+    class Data(Canary, target=migrate):
         schema = dep(Schema)
 
         @migrate
@@ -332,7 +293,7 @@ async def test_a_custom_phase_with_undo_is_rolled_back_on_failure() -> None:
     root = Data()
     await root.init()
     with pytest.raises(RuntimeError, match="data failed"):
-        await enter(root, migrate)
+        await root.start()
     assert log == ["schema.migrate", "data.rollback", "schema.rollback"]
 
 
@@ -372,7 +333,7 @@ async def test_a_rollback_failure_during_cancellation_goes_to_the_loop_handler()
     assert [str(exc) for exc in reported] == ["close failed"]
 
 
-async def test_a_stop_cut_short_by_a_timeout_carries_on_when_called_again() -> None:
+async def test_a_timeout_interrupts_a_hook_but_remaining_cleanup_continues() -> None:
     log: list[str] = []
     stuck = True
 
@@ -403,9 +364,52 @@ async def test_a_stop_cut_short_by_a_timeout_carries_on_when_called_again() -> N
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.05):
             await service.stop()
-    assert log == ["service.stop", "database.stop"], "config was not reached"
-    assert Config in scope_of(service).entered(start)
-
-    stuck = False
     await service.stop()
     assert log == ["service.stop", "database.stop", "config.stop"]
+
+
+@pytest.mark.parametrize("other_waiter", [True, False])
+async def test_shutdown_errors_have_one_receiver_even_when_the_initiator_leaves(
+    other_waiter: bool,
+) -> None:
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    reports: list[BaseException] = []
+    reported = asyncio.Event()
+    failure = RuntimeError("close failed")
+
+    def handle(_: object, record: dict[str, object]) -> None:
+        error = record["exception"]
+        assert isinstance(error, BaseException)
+        reports.append(error)
+        reported.set()
+
+    class Pool(Canary):
+        @stop
+        def close(self) -> None:
+            raise failure
+
+    loop.set_exception_handler(handle)
+    try:
+        async with asyncio.timeout(2), Pool() as pool:
+            async with Context(pool):
+                first = asyncio.create_task(pool.stop())
+                second = asyncio.create_task(pool.stop()) if other_waiter else None
+                await asyncio.sleep(0)
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            if second is not None:
+                with pytest.raises(ExceptionGroup) as caught:
+                    await second
+                assert caught.value.exceptions == (failure,)
+                assert not reports
+            else:
+                await reported.wait()
+                assert len(reports) == 1
+                assert isinstance(reports[0], ExceptionGroup)
+                assert reports[0].exceptions == (failure,)
+            await pool.stop()
+        assert len(reports) == int(not other_waiter)
+    finally:
+        loop.set_exception_handler(previous)

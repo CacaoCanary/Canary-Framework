@@ -7,10 +7,18 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any, Never
+from typing import Any, ClassVar, Never
 
-from canary_framework.core import Canary, DeclarationError, LifecycleError, init, scope_of, start
-from canary_framework.web.asgi import Application
+from canary_framework.core import (
+    Canary,
+    Context,
+    DeclarationError,
+    LifecycleError,
+    init,
+    scope_of,
+)
+from canary_framework.web import BUDGET_HEADER, MAX_BUDGET_MS
+from canary_framework.web.asgi import Application, connection_context
 from canary_framework.web.asgi.app.binding import Endpoint, invoke, respond
 from canary_framework.web.asgi.app.http import ClientDisconnect, HTTPError, Request, Response
 from canary_framework.web.asgi.app.middleware import Chain, answer, connect, layers_of
@@ -19,11 +27,27 @@ from canary_framework.web.asgi.app.routes import ERRORS, WEBSOCKET, marked
 from canary_framework.web.asgi.app.websocket import WebSocket, WebSocketClosedError
 
 _log = logging.getLogger("canary_framework.web.asgi.app")
+_BUDGET = BUDGET_HEADER.lower().encode("ascii")
+_BUDGET_DIGITS = len(str(MAX_BUDGET_MS))
 
 type _Message = MutableMapping[str, Any]
 type _Receive = Callable[[], Awaitable[_Message]]
 type _Send = Callable[[_Message], Awaitable[None]]
 type _Handlers = dict[type[Exception], Callable[..., Any]]
+
+
+def _incoming_budget(scope: _Message, local: float | None) -> float | None:
+    """A single unsigned millisecond value may only shorten the local budget."""
+    found = None
+    for name, value in scope.get("headers", ()):
+        if name.lower() != _BUDGET:
+            continue
+        if found is not None or len(value) > _BUDGET_DIGITS or not value.isdigit():
+            return local
+        found = int(value) / 1000
+    if found is None:
+        return local
+    return found if local is None else min(local, found)
 
 
 class App(Canary):
@@ -72,11 +96,16 @@ class App(Canary):
     path: str = "/"
     #: HTTP 请求体的字节上限。None 时仅表单解析有默认上限。
     max_body_size: int | None = None
+    #: 每个请求或连接的本地时间预算（秒）。只在可信入口接受上游传来的剩余毫秒数。
+    budget: float | None = None
+    accept_budget = False
     #: 处理请求的 ASGI 应用，``@init`` 之后可用。可以在子类的 ``@init`` 里包上中间件。
     app: Application
     #: 全部接口，只读，``@init`` 之后可用。自己的在前，然后是依赖的路由单元的，按声明顺序。
     #: WebSocket 接口也在其中，``method`` 是 ``"WEBSOCKET"``。
     endpoints: tuple[Endpoint, ...]
+    # 只有应用自带的辅助路由随分发前缀移动。业务路由始终使用完整路径。
+    _relative_routes: ClassVar[tuple[Callable[..., Any], ...]] = ()
 
     async def __call__(
         self, scope: MutableMapping[str, Any], receive: _Receive, send: _Send
@@ -85,8 +114,7 @@ class App(Canary):
 
         ASGI 入口。请求交给 :attr:`app`；lifespan 消息用来启动与回收这个单元所在的图。
 
-        :raises LifecycleError: 单元还没有 ``init``——既没有被 Canary 启动，服务器也没有发过
-            lifespan 消息。
+        :raises LifecycleError: 单元还没启动、正在停止或已经停止。
         """
         if scope["type"] == "lifespan":
             await self._lifespan(receive, send)
@@ -99,33 +127,46 @@ class App(Canary):
                 f"Start it ('async with app:', or a Server unit that depends on it), "
                 f"or let the ASGI server send lifespan messages."
             ) from None
-        await app(scope, receive, send)
+        budget = _incoming_budget(scope, self.budget) if self.accept_budget else self.budget
+        async with connection_context(scope, self, budget=budget):
+            await app(scope, receive, send)
+
+    # 只为这个入口保证连接上下文。子类覆盖 __call__ 后由 Server 照常包裹。
+    __canary_connection__ = __call__
 
     async def _lifespan(self, receive: _Receive, send: _Send) -> None:
         """由服务器的 lifespan 消息驱动这张图；已经由 Canary 启动的，只应答、不重复驱动。"""
         owns = False
         message = await receive()
         if message["type"] == "lifespan.startup":
-            owns = type(self) not in scope_of(self).entered(start)
-            if owns:
-                try:
+            lifetime = scope_of(self)
+            owns = lifetime.root is self and not lifetime.ready
+            try:
+                if lifetime.closing:
+                    raise LifecycleError("this application has already shut down")
+                if owns:
                     await self.__aenter__()
-                except Exception as exc:
-                    _log.error("%s failed to start", type(self).__name__, exc_info=exc)
-                    failure = f"{type(exc).__name__}: {exc}"
-                    await send({"type": "lifespan.startup.failed", "message": failure})
-                    return
-            await send({"type": "lifespan.startup.complete"})
-            message = await receive()
+            except Exception as exc:
+                _log.error("%s failed to start", type(self).__name__, exc_info=exc)
+                failure = f"{type(exc).__name__}: {exc}"
+                await send({"type": "lifespan.startup.failed", "message": failure})
+                return
+            try:
+                await send({"type": "lifespan.startup.complete"})
+                message = await receive()
+            except BaseException as exc:
+                if owns:
+                    await self.__aexit__(type(exc), exc, exc.__traceback__)
+                raise
+        if owns:
+            try:
+                await self.__aexit__(None, None, None)
+            except Exception as exc:
+                _log.error("%s failed to stop", type(self).__name__, exc_info=exc)
+                failure = f"{type(exc).__name__}: {exc}"
+                await send({"type": "lifespan.shutdown.failed", "message": failure})
+                return
         if message["type"] == "lifespan.shutdown":
-            if owns:
-                try:
-                    await self.stop()
-                except Exception as exc:
-                    _log.error("%s failed to stop", type(self).__name__, exc_info=exc)
-                    failure = f"{type(exc).__name__}: {exc}"
-                    await send({"type": "lifespan.shutdown.failed", "message": failure})
-                    return
             await send({"type": "lifespan.shutdown.complete"})
 
     @init
@@ -138,7 +179,9 @@ class App(Canary):
         http, sockets = Table(), Table()
         endpoints = []
         outer = layers_of(self)
-        for path, route, call, chain in mounts(self, "", outer):
+        for template, route, call, chain in mounts(self, "", outer):
+            relative = getattr(call, "__func__", None) in self._relative_routes
+            path = self.path.rstrip("/") + template if relative else template
             table = sockets if route.method == WEBSOCKET else http
             endpoints.append(table.add(path, route, call, chain))
         handlers: _Handlers = {}
@@ -179,38 +222,62 @@ class _Web:
             return
         if kind != "http":
             return
-        request = Request(scope, receive, max_body_size=self._max_body_size)
-        try:
-            await self._serve_http(request, send)
-        except ClientDisconnect:
-            # 对端已离开，不能再发送错误响应。
-            return
-        finally:
-            await request.aclose()
-
-    async def _serve_http(self, request: Request, send: _Send) -> None:
+        direct = self._table.direct.get((scope["path"], scope["method"]))
+        request: Request | None = None
         failure: Exception | None = None
         sending = False
-        while True:
-            try:
-                # 接口和错误处理器各有自己的作用域。将异常交给处理器之前先让资源看到它。
-                async with request._lifetime("request"):
-                    async with request._lifetime("call"):
-                        if failure is None:
-                            response = await self._answer(request)
+        parent = Context.current()
+        try:
+            while True:
+                try:
+                    # 同一套执行边界。失败时先回收两层资源，再为错误处理器建立新的一对。
+                    lifetime = parent.child() if parent is not None else Context()
+                    async with lifetime:
+                        async with lifetime.child() as call:
+                            if direct is not None:
+                                scope["canary.route"] = direct.path
+                                response = direct.response(await direct.call())
+                            else:
+                                if request is None:
+                                    request = Request(
+                                        scope, receive, max_body_size=self._max_body_size
+                                    )
+                                request._request, request._call = lifetime, call
+                                if failure is None:
+                                    response = await self._answer(request)
+                                else:
+                                    response = await self._recover(request, failure)
+                                if request._upload is not None:
+                                    await request._handoff(response)
+                        sending = True
+                        if (
+                            request is None
+                            and isinstance(response.body, bytes)
+                            and scope["method"] != "HEAD"
+                        ):
+                            await response.send(send)
                         else:
-                            response = await self._recover(request, failure)
-                    sending = True
-                    await request.respond(response, send)
-                return
-            except Exception as exc:
-                if sending or isinstance(exc, ClientDisconnect):
-                    raise
-                if failure is not None:
-                    # 错误处理器本身失败时不再递归调用处理器。
-                    await request.respond(_fallback(request, exc), send)
+                            if request is None:
+                                request = Request(scope, receive, max_body_size=self._max_body_size)
+                            await request.respond(response, send)
                     return
-                failure = exc
+                except Exception as exc:
+                    if sending or isinstance(exc, ClientDisconnect):
+                        raise
+                    if request is not None:
+                        request._rollback()
+                    if failure is not None:
+                        # 错误处理器本身失败时不再递归调用处理器。
+                        assert request is not None
+                        await request.respond(_fallback(request, exc), send)
+                        return
+                    direct = None
+                    failure = exc
+        except ClientDisconnect:
+            return
+        finally:
+            if request is not None:
+                await request.aclose()
 
     async def _answer(self, request: Request) -> Response:
         found = self._table.find(request.scope["path"])
@@ -234,6 +301,8 @@ class _Web:
         request.scope["canary.route"] = endpoint.path
         if names:
             request.path_params = dict(zip(names, values, strict=True))
+        if not chain:
+            return await endpoint(request)
         return await answer(request, chain, endpoint)
 
     async def _connect(self, scope: _Message, receive: _Receive, send: _Send) -> None:
@@ -245,8 +314,8 @@ class _Web:
         """
         socket = WebSocket(scope, receive, send)
         try:
-            async with socket._lifetime("request"):
-                async with socket._lifetime("call"):
+            async with socket._begin("request"):
+                async with socket._begin("call"):
                     await self._serve_socket(socket)
                 await socket.close()
         except WebSocketClosedError:

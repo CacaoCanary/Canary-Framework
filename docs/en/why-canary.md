@@ -22,7 +22,7 @@ nothing else differs.
   pools, clients, background tasks — and must come up and go down in dependency order.
 - **Startup and shutdown as part of the object.** A unit carries its `@start` / `@stop` hooks; the
   graph comes up concurrently where it can, rolls back what it acquired when startup fails, and
-  can start again after `stop()`. Further phases are one line: `Phase("migrate", after=init)`.
+  uses a fresh root for each run. Use `target` to select [custom phases](lifecycle.md#custom-phases).
 - **Typed attributes instead of lookups.** `self.db` is a `Database` to the type checker, with no
   container call and no annotation to repeat.
 - **Per-request resources in web applications.** Keep the shared pool in the application
@@ -31,8 +31,8 @@ nothing else differs.
 
 ## Where it does not
 
-- **Arbitrary nested scopes in the core.** The graph has one instance per type. Request and
-  call lifetimes belong to the Web extension.
+- **Rebuilding units per job.** Each graph keeps one instance per type. Nested
+  [execution contexts](context.md) hold job-specific values and borrowed resources.
 - **Domain classes that must not know about a framework.** Units subclass `Canary`. dishka,
   dependency-injector and injector wire plain classes through their `__init__` instead.
 - **A number of instances known only at run time, or constructor arguments.** Units are
@@ -50,6 +50,8 @@ nothing else differs.
 
 The scenario: `Config`, two independent resources `Database` and `Cache` that each take 0.1 s to
 acquire, and a `Service` that needs both.
+
+This table records the 1.2.0 comparison. The current core supports [execution contexts](context.md).
 
 | | Canary 1.2.0 | dishka 1.10.1 | dependency-injector 4.49.1 | injector 0.24.0 | FastAPI `Depends` 0.141.1 |
 |---|---|---|---|---|---|

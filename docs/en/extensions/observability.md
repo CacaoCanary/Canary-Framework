@@ -122,8 +122,7 @@ asyncio.run(main())
 
 Here the root controls readiness so that both ports must start listening first. To drain traffic,
 call `monitor.set_ready(False)`, wait for upstream traffic to stop, then shut down. The switch
-only affects readiness. The application decides whether to accept new work. The setting persists
-across restarts.
+only affects readiness. The application decides whether to accept new work. Each new instance has its own setting.
 
 | GET or HEAD | Behaviour |
 |---|---|
@@ -145,11 +144,21 @@ coroutines run on the event loop. Every check must return `True`. A timeout or e
 only `{"ready": false}`. The shared timeout `monitor.check_timeout` defaults to one second.
 Configure timeouts on blocking drivers too, since cancelling the wait cannot stop a running thread.
 
+Each check runs in `Context(scope.root)`. This keeps sibling units such as a database alive
+until the check finishes. Borrow resources from a separate root explicitly. A timeout returns
+unready while the worker drains. New probes also return unready during this interval so they
+cannot pile up behind a stuck check. Shutdown waits for the actual thread to return.
+
 ## Request IDs and completion events
+
+`canary_framework.web` and `canary_framework.web.asgi.app` export the same `request_id()`.
+It reads the current binding of the core `REQUEST_ID` key.
+The [HTTP client](client.md) can opt into forwarding this ID per service.
 
 HTTP requests and WebSocket connections have a correlation ID available through `request_id()`
 and `scope["canary.request_id"]`. Outside the monitored context `request_id()` returns `None`.
-Child tasks inherit the context at creation. A single `X-Request-ID` matching
+Child tasks can read the inherited [execution context](../context.md) until it closes.
+Later calls return `None`. A single `X-Request-ID` matching
 `[A-Za-z0-9._:-]{1,128}` is reused. All other requests get a generated ID. Use the ID only for
 correlation. HTTP responses and WebSocket handshakes supporting custom headers include the ID.
 
@@ -171,6 +180,9 @@ grouped by protocol, method, route template, status and outcome. A missing statu
 0 and unmatched routes use `<unmatched>`. Each Monitor retains up to `max_series` combinations
 (1024 by default). Further combinations share one `<overflow>` bucket per protocol. Totals live
 for the scope's lifetime. Each worker process has independent metrics.
+
+`active_contexts` counts executions registered directly on the unit. Dependencies are counted
+only when used as entry units. `draining` means admission has closed while existing work finishes.
 
 `monitor.snapshot()` lists units in dependency order. IDs distinguish units with identical class
 names. Each phase includes the current `state`, latest `enter_result`, `leave_result` and their

@@ -3,7 +3,7 @@
 这条测试把架构从"文档里的说法"变成"可执行的约束"：任何一次让 meta 反过来 import
 flow 的改动，都会在这里失败。
 
-扩展包（``test`` / ``config`` / ``web``）与 ``core`` 平级；``web.asgi`` 是协议层，它的两个
+扩展包（``test`` / ``config`` / ``web`` / ``cloud``）与 ``core`` 平级；``web.asgi`` 是协议层，它的两个
 子包 ``app`` 与 ``server`` 各站协议的一侧。目录就是依赖关系，另有三条约束：只用核心的公开导出；子包可以依赖父包、
 且只用父包的公开导出，父包不 import 子包，兄弟包互不依赖；顶层包不 import 它们——所以
 ``import canary_framework`` 始终不带入任何第三方包。
@@ -16,6 +16,7 @@ import pathlib
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 
 import pytest
 
@@ -34,9 +35,13 @@ LAYERS = {
     "test": 6,
     "config": 6,
     "web": 6,
+    "cloud": 6,
+    "cloud.client.http": 7,
+    "cloud.client": 8,
     "web.asgi.protocol": 7,
     "web.asgi": 8,
-    "web.asgi.server": 9,
+    "web.asgi.server.http": 9,
+    "web.asgi.server": 10,
     "web.asgi.app.sync": 9,
     "web.asgi.app.injection": 9,
     "web.asgi.app.forms": 9,
@@ -54,7 +59,16 @@ LAYERS = {
 }
 
 #: 扩展包。带点的是子包：它可以依赖自己的各级父包，除此之外扩展包之间互不依赖。
-EXTENSIONS = ("test", "config", "web", "web.asgi", "web.asgi.app", "web.asgi.server")
+EXTENSIONS = (
+    "test",
+    "config",
+    "cloud",
+    "cloud.client",
+    "web",
+    "web.asgi",
+    "web.asgi.app",
+    "web.asgi.server",
+)
 
 
 def _layer(module: str) -> int:
@@ -66,33 +80,6 @@ def _layer(module: str) -> int:
     return found
 
 
-def _imports(path: pathlib.Path) -> list[str]:
-    tree = ast.parse(path.read_text())
-    out = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.ImportFrom)
-            and node.module
-            and node.module.startswith("canary_framework")
-        ):
-            out.append(node.module.removeprefix("canary_framework").lstrip("."))
-    return out
-
-
-def _imports_with_names(path: pathlib.Path) -> list[tuple[str, list[str]]]:
-    """每条 ``from canary_framework[.x] import a, b``：模块（去掉包名）与被 import 的名字。"""
-    out = []
-    for node in ast.walk(ast.parse(path.read_text())):
-        if (
-            isinstance(node, ast.ImportFrom)
-            and node.module
-            and node.module.startswith("canary_framework")
-        ):
-            module = node.module.removeprefix("canary_framework").lstrip(".")
-            out.append((module, [alias.name for alias in node.names]))
-    return out
-
-
 def _modules() -> list[tuple[str, pathlib.Path]]:
     return [
         (
@@ -101,6 +88,69 @@ def _modules() -> list[tuple[str, pathlib.Path]]:
         )
         for path in sorted(ROOT.rglob("*.py"))
     ]
+
+
+MODULES = dict(_modules())
+
+
+def _imports(source: str) -> Iterator[str]:
+    """Resolve both import forms, including imports inside functions and TYPE_CHECKING."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert not node.level, "use absolute imports so layer checks see the target"
+            assert node.module is not None
+            for alias in node.names:
+                # from 包 import 子模块 也要检查到子模块这一层。普通名字只计其来源包。
+                target = f"{node.module}.{alias.name}"
+                if (
+                    target.startswith("canary_framework.")
+                    and target.removeprefix("canary_framework.") in MODULES
+                ):
+                    yield target
+                else:
+                    yield node.module
+
+
+IMPORTS = {module: set(_imports(path.read_text())) for module, path in MODULES.items()}
+INTERNAL = {
+    module: {
+        target.removeprefix("canary_framework").lstrip(".")
+        for target in names
+        if target.split(".")[0] == "canary_framework"
+    }
+    for module, names in IMPORTS.items()
+}
+
+
+def test_both_import_forms_resolve_to_the_same_layer() -> None:
+    assert (
+        set(_imports("import canary_framework.cloud.client as client"))
+        == set(_imports("from canary_framework.cloud import client"))
+        == {"canary_framework.cloud.client"}
+    )
+    assert set(_imports("from canary_framework.core import Running")) == {"canary_framework.core"}
+
+
+def test_protocol_dependencies_stay_in_their_extensions() -> None:
+    """Check static imports too, including paths the import smoke test never executes."""
+    for module, names in IMPORTS.items():
+        external = (
+            {name.split(".")[0] for name in names} - sys.stdlib_module_names - {"canary_framework"}
+        )
+        if module.split(".")[0] in {"", "core", "test"} or module in {
+            "cloud",
+            "cloud.client",
+            "web",
+            "web.asgi",
+            "web.asgi.protocol",
+        }:
+            assert not external, (module, external)
+        if module != "cloud.client.http":
+            assert "httpx" not in external, module
+        if module.startswith("cloud."):
+            assert external <= {"httpx"}, (module, external)
 
 
 def _extension(module: str) -> str | None:
@@ -116,23 +166,26 @@ def _parents(extension: str) -> set[str]:
 
 
 def test_no_module_imports_a_layer_above_itself() -> None:
-    offenders = []
-    for module, path in _modules():
-        mine = _layer(module)
-        for imported in _imports(path):
-            if _layer(imported) > mine:
-                offenders.append(f"{module} -> {imported}")
+    offenders = [
+        f"{module} -> {target}"
+        for module, imports in INTERNAL.items()
+        for target in imports
+        if _layer(target) > _layer(module)
+    ]
     assert offenders == []
 
 
 def test_every_extension_is_on_disk() -> None:
     assert sorted(p.name for p in ROOT.iterdir() if p.is_dir() and p.name != "__pycache__") == [
+        "cloud",
         "config",
         "core",
         "test",
         "web",
     ]
-    assert all((ROOT / extension.replace(".", "/")).is_dir() for extension in EXTENSIONS)
+    for extension in EXTENSIONS:
+        path = ROOT / extension.replace(".", "/")
+        assert path.is_dir() or path.with_suffix(".py").is_file()
 
 
 def test_extensions_use_only_public_exports_and_build_only_on_their_parents() -> None:
@@ -141,17 +194,17 @@ def test_extensions_use_only_public_exports_and_build_only_on_their_parents() ->
     后两者都只到包为止——``canary_framework.core.flow`` 或 ``canary_framework.web.asgi.protocol``
     是别人的内部。``from canary_framework import asgi`` 解析成 import 顶层包里的名字。
     """
-    offenders = []
-    for module, path in _modules():
+    offenders: list[str] = []
+    for module, imports in INTERNAL.items():
         mine = _extension(module)
         if mine is None:
             continue
         allowed = {"core", *_parents(mine)}
-        for imported, names in _imports_with_names(path):
-            targets = names if imported == "" else [imported]
-            for target in targets:
-                if target not in allowed and _extension(target) != mine:
-                    offenders.append(f"{module} -> {target}")
+        offenders.extend(
+            f"{module} -> {target}"
+            for target in imports
+            if target not in allowed and _extension(target) != mine
+        )
     assert offenders == []
 
 
@@ -160,8 +213,24 @@ def test_default_install_and_core_extra_have_no_runtime_dependencies() -> None:
     with (ROOT.parents[1] / "pyproject.toml").open("rb") as file:
         project = tomllib.load(file)["project"]
     extras = project["optional-dependencies"]
-    assert set(extras) == {"core", "config", "app", "server", "web", "all", "docs", "test", "dev"}
+    assert set(extras) == {
+        "core",
+        "config",
+        "app",
+        "server",
+        "web",
+        "cloud",
+        "all",
+        "docs",
+        "test",
+        "dev",
+    }
     assert project["dependencies"] == extras["core"] == []
+    assert extras["web"] == ["canary-framework[app,server]"]
+    assert extras["cloud"] == ["httpx>=0.28"]
+    assert extras["all"] == ["canary-framework[config,web,cloud]"]
+    for name in ("app", "server", "config"):
+        assert not any(dep.startswith("httpx") for dep in extras[name])
 
 
 def test_importing_the_package_loads_nothing_but_the_core() -> None:
@@ -186,7 +255,7 @@ def test_importing_the_package_loads_nothing_but_the_core() -> None:
         "    return name in sys.stdlib_module_names or shipped\n"
         "print(sorted(n for n in added - {'canary_framework'} if not bundled(n)))\n"
         "print(sorted(n for n in sys.modules if n.startswith('canary_framework.')"
-        " and n.split('.')[1] in ('config', 'web')))\n"
+        " and n.split('.')[1] in ('config', 'web', 'cloud')))\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True

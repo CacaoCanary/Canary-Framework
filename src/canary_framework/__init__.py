@@ -30,41 +30,49 @@
 
 from __future__ import annotations
 
-__version__ = "1.4.0"
+__version__ = "2.0.0"
 
 from canary_framework.core import (
+    REQUEST_ID,
     Canary,
     CanaryError,
     CircularDependencyError,
     ConstructionError,
+    Context,
     DeclarationError,
+    Entry,
+    Key,
     LifecycleError,
     Phase,
+    Running,
     Scope,
     dep,
     deps_of,
-    enter,
+    entry_of,
     init,
-    leave,
     scope_of,
     start,
     stop,
 )
 
 __all__ = [
+    "REQUEST_ID",
     "Canary",
     "CanaryError",
     "CircularDependencyError",
     "ConstructionError",
+    "Context",
     "DeclarationError",
+    "Entry",
+    "Key",
     "LifecycleError",
     "Phase",
+    "Running",
     "Scope",
     "dep",
     "deps_of",
-    "enter",
+    "entry_of",
     "init",
-    "leave",
     "scope_of",
     "start",
     "stop",
