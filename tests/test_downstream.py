@@ -10,10 +10,10 @@ import httpx
 import pytest
 
 from canary_framework import Context, Key, dep, entry_of, init, stop
+from canary_framework.cloud.client import Client
 from canary_framework.web import BUDGET_HEADER, request_id
 from canary_framework.web.asgi.app import App, Monitor, Request, Response, get
 from canary_framework.web.asgi.server import Server
-from canary_framework.web.client import Client
 
 pytestmark = pytest.mark.functional
 
@@ -269,3 +269,25 @@ async def test_shutdown_keeps_the_client_until_the_inflight_request_and_listener
         await listener.wait()
         await shutdown_task
     assert order == ["response", "pool closed"]
+
+
+async def test_cloud_budget_encoding_fits_the_web_decoder_at_the_wire_limit() -> None:
+    class Receiver(App):
+        accept_budget = True
+
+        @get
+        async def read(self, request: Request, ctx: Context) -> dict[str, Any]:
+            return {"wire": request.headers[BUDGET_HEADER], "remaining": ctx.remaining()}
+
+    class Sender(Client):
+        forward_budget = True
+
+        def build(self) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                base_url="https://peer.test", transport=httpx.ASGITransport(app=receiver)
+            )
+
+    async with Receiver() as receiver, Sender() as sender, Context(sender, budget=10**14):
+        body = (await sender.http.get("/")).json()
+        assert body["wire"] == "999999999999999"
+        assert 0 < body["remaining"] <= int(body["wire"]) / 1000

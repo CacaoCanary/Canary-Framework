@@ -33,6 +33,7 @@ from __future__ import annotations
 __version__ = "2.0.0"
 
 from canary_framework.core import (
+    REQUEST_ID,
     Canary,
     CanaryError,
     CircularDependencyError,
@@ -55,6 +56,7 @@ from canary_framework.core import (
 )
 
 __all__ = [
+    "REQUEST_ID",
     "Canary",
     "CanaryError",
     "CircularDependencyError",

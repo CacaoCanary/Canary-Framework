@@ -3,7 +3,7 @@
 这条测试把架构从"文档里的说法"变成"可执行的约束"：任何一次让 meta 反过来 import
 flow 的改动，都会在这里失败。
 
-扩展包（``test`` / ``config`` / ``web``）与 ``core`` 平级；``web.asgi`` 是协议层，它的两个
+扩展包（``test`` / ``config`` / ``web`` / ``cloud``）与 ``core`` 平级；``web.asgi`` 是协议层，它的两个
 子包 ``app`` 与 ``server`` 各站协议的一侧。目录就是依赖关系，另有三条约束：只用核心的公开导出；子包可以依赖父包、
 且只用父包的公开导出，父包不 import 子包，兄弟包互不依赖；顶层包不 import 它们——所以
 ``import canary_framework`` 始终不带入任何第三方包。
@@ -35,7 +35,9 @@ LAYERS = {
     "test": 6,
     "config": 6,
     "web": 6,
-    "web.client": 7,
+    "cloud": 6,
+    "cloud.client.http": 7,
+    "cloud.client": 8,
     "web.asgi.protocol": 7,
     "web.asgi": 8,
     "web.asgi.server.http": 9,
@@ -57,7 +59,16 @@ LAYERS = {
 }
 
 #: 扩展包。带点的是子包：它可以依赖自己的各级父包，除此之外扩展包之间互不依赖。
-EXTENSIONS = ("test", "config", "web", "web.client", "web.asgi", "web.asgi.app", "web.asgi.server")
+EXTENSIONS = (
+    "test",
+    "config",
+    "cloud",
+    "cloud.client",
+    "web",
+    "web.asgi",
+    "web.asgi.app",
+    "web.asgi.server",
+)
 
 
 def _layer(module: str) -> int:
@@ -115,9 +126,9 @@ INTERNAL = {
 
 def test_both_import_forms_resolve_to_the_same_layer() -> None:
     assert (
-        set(_imports("import canary_framework.web.client as client"))
-        == set(_imports("from canary_framework.web import client"))
-        == {"canary_framework.web.client"}
+        set(_imports("import canary_framework.cloud.client as client"))
+        == set(_imports("from canary_framework.cloud import client"))
+        == {"canary_framework.cloud.client"}
     )
     assert set(_imports("from canary_framework.core import Running")) == {"canary_framework.core"}
 
@@ -129,13 +140,17 @@ def test_protocol_dependencies_stay_in_their_extensions() -> None:
             {name.split(".")[0] for name in names} - sys.stdlib_module_names - {"canary_framework"}
         )
         if module.split(".")[0] in {"", "core", "test"} or module in {
+            "cloud",
+            "cloud.client",
             "web",
             "web.asgi",
             "web.asgi.protocol",
         }:
             assert not external, (module, external)
-        if module != "web.client":
+        if module != "cloud.client.http":
             assert "httpx" not in external, module
+        if module.startswith("cloud."):
+            assert external <= {"httpx"}, (module, external)
 
 
 def _extension(module: str) -> str | None:
@@ -162,6 +177,7 @@ def test_no_module_imports_a_layer_above_itself() -> None:
 
 def test_every_extension_is_on_disk() -> None:
     assert sorted(p.name for p in ROOT.iterdir() if p.is_dir() and p.name != "__pycache__") == [
+        "cloud",
         "config",
         "core",
         "test",
@@ -197,9 +213,22 @@ def test_default_install_and_core_extra_have_no_runtime_dependencies() -> None:
     with (ROOT.parents[1] / "pyproject.toml").open("rb") as file:
         project = tomllib.load(file)["project"]
     extras = project["optional-dependencies"]
-    assert set(extras) == {"core", "config", "app", "server", "web", "all", "docs", "test", "dev"}
+    assert set(extras) == {
+        "core",
+        "config",
+        "app",
+        "server",
+        "web",
+        "cloud",
+        "all",
+        "docs",
+        "test",
+        "dev",
+    }
     assert project["dependencies"] == extras["core"] == []
-    assert any(dep.startswith("httpx") for dep in extras["web"])
+    assert extras["web"] == ["canary-framework[app,server]"]
+    assert extras["cloud"] == ["httpx>=0.28"]
+    assert extras["all"] == ["canary-framework[config,web,cloud]"]
     for name in ("app", "server", "config"):
         assert not any(dep.startswith("httpx") for dep in extras[name])
 
@@ -226,7 +255,7 @@ def test_importing_the_package_loads_nothing_but_the_core() -> None:
         "    return name in sys.stdlib_module_names or shipped\n"
         "print(sorted(n for n in added - {'canary_framework'} if not bundled(n)))\n"
         "print(sorted(n for n in sys.modules if n.startswith('canary_framework.')"
-        " and n.split('.')[1] in ('config', 'web')))\n"
+        " and n.split('.')[1] in ('config', 'web', 'cloud')))\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True

@@ -26,6 +26,10 @@ class Key[T]:
     __slots__ = ()
 
 
+#: An optional correlation ID. Protocols decide how to populate and propagate it.
+REQUEST_ID = Key[str]()
+
+
 class Context:
     """A single execution. Enter it once, in the task that will close it.
 

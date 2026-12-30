@@ -126,7 +126,7 @@ app = FastAPI(lifespan=lifespan)
 
 ## Extensions
 
-Choose an extra with `pip install "canary-framework[web]"` or combine extras as in `canary-framework[web,test]`.
+Choose an extra with `pip install "canary-framework[web]"` or combine extras as in `canary-framework[web,cloud]`.
 
 | Extra | What it provides |
 |---|---|
@@ -134,8 +134,9 @@ Choose an extra with `pip install "canary-framework[web]"` or combine extras as 
 | `config` | [Configuration](https://cacaocanary.github.io/Canary-Framework/extensions/config/) |
 | `app` | [ASGI application](https://cacaocanary.github.io/Canary-Framework/extensions/app/), including forms, uploads and OpenAPI |
 | `server` | [ASGI server](https://cacaocanary.github.io/Canary-Framework/extensions/server/) with WebSocket support |
-| `web` | `app` + `server` + HTTPX-based [Client](docs/en/extensions/client.md) |
-| `all` | All runtime features, combining `config` and `web` |
+| `web` | `app` + `server` |
+| `cloud` | Outbound HTTPX [Client](docs/en/extensions/client.md), usable independently of Web |
+| `all` | All runtime features, combining `config`, `web` and `cloud` |
 | `docs` | MkDocs documentation tools |
 | `test` | pytest, async testing, coverage and Hypothesis |
 | `dev` | `all` + `test`, plus integration test clients, linting, type checking and commit hooks |

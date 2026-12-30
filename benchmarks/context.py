@@ -239,9 +239,8 @@ async def outbound(profile: bool = False) -> None:
     """Compare native requests with managed requests using the same in-memory peer."""
     import httpx
 
-    from canary_framework import Context
-    from canary_framework.web import REQUEST_ID
-    from canary_framework.web.client import Client
+    from canary_framework import REQUEST_ID, Context
+    from canary_framework.cloud.client import Client
 
     async def peer(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"hello")

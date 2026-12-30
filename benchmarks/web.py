@@ -320,9 +320,8 @@ async def roundtrip(port: int, seconds: float) -> dict[str, tuple[float, float, 
     """Time one outstanding request at a time with warm, independent TCP connections."""
     import httpx
 
-    from canary_framework import Context
-    from canary_framework.web import REQUEST_ID
-    from canary_framework.web.client import Client
+    from canary_framework import REQUEST_ID, Context
+    from canary_framework.cloud.client import Client
 
     target = f"http://{HOST}:{port}"
 

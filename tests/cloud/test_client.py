@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from canary_framework import (
+    REQUEST_ID,
     Canary,
     Context,
     DeclarationError,
@@ -19,9 +20,8 @@ from canary_framework import (
     init,
     start,
 )
+from canary_framework.cloud.client import Client
 from canary_framework.test import running
-from canary_framework.web import BUDGET_HEADER, REQUEST_ID, request_id
-from canary_framework.web.client import Client
 
 pytestmark = pytest.mark.integration
 
@@ -141,7 +141,7 @@ async def test_context_headers_are_per_request_cookies_do_not_cross_calls() -> N
             ctx.bind(REQUEST_ID, f"id-{index}")
             ctx.bind(tenant, f"tenant-{index}")
             result = await api.http.get("/")
-            assert request_id() == result.request.headers["x-request-id"] == f"id-{index}"
+            assert ctx.get(REQUEST_ID) == result.request.headers["x-request-id"] == f"id-{index}"
             assert result.request.headers["x-tenant"] == f"tenant-{index}"
             assert result.cookies["user"] == "alice"
 
@@ -171,7 +171,7 @@ async def test_forwarding_is_opt_in_and_never_sends_to_another_origin() -> None:
         ctx.bind(REQUEST_ID, "internal")
         result = await plain.http.get("/")
         assert "x-request-id" not in result.request.headers
-        assert BUDGET_HEADER not in result.request.headers
+        assert "X-Canary-Budget-Ms" not in result.request.headers
         with pytest.raises(httpx.RequestError, match="across origins"):
             await api.http.get("/", follow_redirects=True)
         for url in ("https://elsewhere.test", "http://api.test", "https://api.test:8443"):
@@ -197,7 +197,7 @@ async def test_only_network_timeouts_are_shortened_and_not_shared() -> None:
             limits = response.request.extensions["timeout"]
             assert 0 < limits["connect"] == limits["write"] == limits["pool"] <= 30
             assert limits["read"] == 0.5
-            assert int(response.request.headers[BUDGET_HEADER]) == int(limits["pool"] * 1000)
+            assert int(response.request.headers["X-Canary-Budget-Ms"]) == int(limits["pool"] * 1000)
             assert Context.current() is ctx
             custom = await api.http.get("/", timeout=0.1)
             assert set(custom.request.extensions["timeout"].values()) == {0.1}
@@ -207,7 +207,7 @@ async def test_only_network_timeouts_are_shortened_and_not_shared() -> None:
         async with Context(api):
             fresh = await api.http.get("/")
             assert fresh.request.extensions["timeout"] == Api.timeout.as_dict()
-            assert BUDGET_HEADER not in fresh.request.headers
+            assert "X-Canary-Budget-Ms" not in fresh.request.headers
 
 
 async def test_expired_budget_refuses_dispatch_without_cancelling_the_caller() -> None:
@@ -273,7 +273,7 @@ async def test_preparation_consumes_budget_and_preserves_native_hooks(
             patch.setattr(asyncio.get_running_loop(), "time", lambda: now)
             async with Context(api, budget=0.25):
                 first = await api.http.get("/")
-                assert first.request.headers[BUDGET_HEADER] == "125"
+                assert first.request.headers["X-Canary-Budget-Ms"] == "125"
                 with pytest.raises(httpx.TimeoutException):
                     await api.http.get("/")
             assert hooks == ["native", "prepare"] * 2

@@ -29,13 +29,14 @@ from canary_framework.core.errors import (
     DeclarationError,
     LifecycleError,
 )
-from canary_framework.core.flow.context import Context, Key
+from canary_framework.core.flow.context import REQUEST_ID, Context, Key
 from canary_framework.core.flow.entry import Entry, Running
 from canary_framework.core.flow.scope import Scope, entry_of, scope_of
 from canary_framework.core.meta.introspect import deps_of
 from canary_framework.core.meta.phase import Phase, init, start, stop
 
 __all__ = [
+    "REQUEST_ID",
     "Canary",
     "CanaryError",
     "CircularDependencyError",

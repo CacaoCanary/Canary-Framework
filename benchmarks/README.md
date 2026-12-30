@@ -15,7 +15,7 @@
 uv sync --extra dev --python 3.12
 PYTHONHASHSEED=0 PYTHONPATH=src taskset -c 8,12 .venv/bin/python benchmarks/web.py \
     --check-throughput 4 --connections 32 --processes 2 --seconds 5 --routes 500
-.venv/bin/python -m pytest -q tests/web
+.venv/bin/python -m pytest -q tests/web tests/cloud tests/test_downstream.py
 ```
 
 命令对三种常驻服务轮流施压，每种排列各一次。每段先预热 0.75 秒，再测 5 秒。

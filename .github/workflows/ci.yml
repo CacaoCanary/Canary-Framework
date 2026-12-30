@@ -90,6 +90,31 @@ jobs:
           "
           uv run pytest tests/core tests/test tests/test_layering.py
 
+      - name: Test Cloud without Web
+        run: |
+          uv sync --extra cloud --extra test
+          .venv/bin/python - <<'PY'
+          import importlib.util as u
+          import sys
+          from canary_framework.cloud.client import Client
+          assert "canary_framework.web" not in sys.modules
+          for name in ("pydantic", "python_multipart", "uvicorn", "wsproto"):
+              assert u.find_spec(name) is None, name
+          PY
+          .venv/bin/python -m pytest tests/cloud
+
+      - name: Import Web without Cloud
+        run: |
+          uv sync --extra web
+          .venv/bin/python - <<'PY'
+          import importlib.util as u
+          import sys
+          from canary_framework.web.asgi.app import App
+          from canary_framework.web.asgi.server import Server
+          assert "canary_framework.cloud" not in sys.modules
+          assert u.find_spec("httpx") is None
+          PY
+
   docs:
     runs-on: ubuntu-latest
     steps:

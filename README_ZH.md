@@ -121,7 +121,7 @@ app = FastAPI(lifespan=lifespan)
 
 ## 扩展包
 
-根据用途选择安装项，例如 `pip install "canary-framework[web]"`。也可以组合安装，如 `canary-framework[web,test]`。
+根据用途选择安装项，例如 `pip install "canary-framework[web]"`。也可以组合安装，如 `canary-framework[web,cloud]`。
 
 | 安装项 | 包含的能力 |
 |---|---|
@@ -129,8 +129,9 @@ app = FastAPI(lifespan=lifespan)
 | `config` | [配置管理](https://cacaocanary.github.io/Canary-Framework/zh/extensions/config/) |
 | `app` | [ASGI 应用](https://cacaocanary.github.io/Canary-Framework/zh/extensions/app/)，含表单、文件上传和 OpenAPI |
 | `server` | [ASGI 服务器](https://cacaocanary.github.io/Canary-Framework/zh/extensions/server/)，含 WebSocket 支持 |
-| `web` | `app` + `server` + 基于 HTTPX 的 [Client](docs/zh/extensions/client.md) |
-| `all` | 全部运行时功能，即 `config` + `web` |
+| `web` | `app` + `server` |
+| `cloud` | 基于 HTTPX 的出站 [Client](docs/zh/extensions/client.md)，可独立于 Web 使用 |
+| `all` | 全部运行时功能，即 `config` + `web` + `cloud` |
 | `docs` | MkDocs 文档构建工具 |
 | `test` | pytest、异步测试、覆盖率和 Hypothesis |
 | `dev` | `all` + `test`，另含跨框架测试、代码检查和提交钩子工具 |

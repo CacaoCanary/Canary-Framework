@@ -10,10 +10,20 @@ from urllib.request import Request
 
 import httpx
 
-from canary_framework.core import Canary, Context, DeclarationError, LifecycleError, start, stop
-from canary_framework.web import BUDGET_HEADER, MAX_BUDGET_MS, REQUEST_ID
+from canary_framework.core import (
+    REQUEST_ID,
+    Canary,
+    Context,
+    DeclarationError,
+    LifecycleError,
+    start,
+    stop,
+)
 
 __all__ = ["Client"]
+
+# 出站协议只发送最多 15 位的十进制毫秒数。与接收方的约定由跨服务测试验证。
+_MAX_BUDGET_MS = 10**15 - 1
 
 
 class _NoPersistence(DefaultCookiePolicy):
@@ -116,4 +126,4 @@ class Client(Canary):
             for name, limit in request.extensions["timeout"].items()
         }
         if self.forward_budget:
-            request.headers[BUDGET_HEADER] = str(int(min(remaining * 1000, MAX_BUDGET_MS)))
+            request.headers["X-Canary-Budget-Ms"] = str(int(min(remaining * 1000, _MAX_BUDGET_MS)))
