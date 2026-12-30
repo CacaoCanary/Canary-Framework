@@ -1,10 +1,4 @@
 <div class="cf-graph" data-graph>
-  {% if page.meta.landing %}
-    <div class="cf-graph-title">
-      <span><i></i>{{ '生命周期' if zh else 'Lifecycle' }}</span>
-      <span data-step>03 / 07</span>
-    </div>
-  {% endif %}
   <svg class="cf-diagram" viewBox="0 0 520 340" role="img" aria-label="{{ 'Config 启动后，Database 与 Cache 并行启动。两者都成功后，Service 才能启动。' if zh else 'After Config, Database and Cache start in parallel. Service needs both to succeed.' }}">
     <defs>
       <marker id="cf-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -28,8 +22,6 @@
       <path d="M115 220v16q0 14 15 14h78q14 0 14 16v9"/>
       <path d="M405 220v16q0 14-15 14h-78q-14 0-14 16v9"/>
     </g>
-    <image href="{{ 'assets/canary.svg' | url }}" x="402" y="78" width="100" height="100"/>
-    <path class="cf-song" d="m405 104-9-8m20 0-3-12m-12 33-9 1"/>
     {% for name,coords,width,state in [
       ('Config','176 20',168,'ready'), ('Database','19 162',192,'busy'),
       ('Cache','321 162',168,'busy'), ('Service','178 278',164,'idle')] %}

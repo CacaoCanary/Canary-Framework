@@ -15,19 +15,16 @@ theme:
   logo: assets/canary.svg
   favicon: assets/canary.svg
   palette:
-    - scheme: slate
-      primary: indigo
-      accent: indigo
-      toggle:
-        icon: material/brightness-4
-        name: Switch to light mode
     - scheme: default
-      primary: indigo
-      accent: indigo
       toggle:
-        icon: material/brightness-7
+        icon: octicons/moon-24
         name: Switch to dark mode
+    - scheme: slate
+      toggle:
+        icon: octicons/sun-24
+        name: Switch to light mode
   features:
+    - navigation.sections
     - navigation.path
     - navigation.top
     - navigation.tracking
@@ -167,6 +164,7 @@ nav:
       - Changelog: https://github.com/CacaoCanary/Canary-Framework/blob/main/CHANGELOG.md
 
 extra:
+  author_email: Cacao.Canary@outlook.com
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/CacaoCanary/Canary-Framework
