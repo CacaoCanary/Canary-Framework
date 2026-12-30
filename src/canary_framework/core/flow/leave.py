@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextvars import ContextVar
 from time import perf_counter
+from weakref import ref
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.context import check_wait
@@ -13,15 +14,15 @@ from canary_framework.core.flow.scope import Scope, scope_of
 from canary_framework.core.meta.introspect import hook_names
 from canary_framework.core.meta.phase import Phase
 
-# 钩子内发起的间接调用同样不能等待自己。
-_hook_scope: ContextVar[Scope | None] = ContextVar("canary.hook", default=None)
+# 钩子内的间接调用不能等待自己。子任务继承此标记时，不应由标记延长整张图的寿命。
+_hook_scope: ContextVar[ref[Scope] | None] = ContextVar("canary.hook", default=None)
 
 
 def driver(unit: object) -> Scope:
     scope = scope_of(unit)
     if scope.root is not unit:
         raise LifecycleError("only the root may drive the lifecycle")
-    if _hook_scope.get() is scope:
+    if (owner := _hook_scope.get()) is not None and owner() is scope:
         raise LifecycleError("a lifecycle hook cannot wait for itself")
     return scope
 
@@ -61,7 +62,7 @@ def shutdown(scope: Scope) -> asyncio.Task[list[Exception]] | None:
 
 
 async def _release(scope: Scope) -> list[Exception]:
-    _hook_scope.set(scope)
+    _hook_scope.set(ref(scope))
     if scope._opening is not None:
         await asyncio.wait([scope._opening])
     plan = scope._plan

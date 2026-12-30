@@ -1,6 +1,8 @@
 """同一轮进入的就绪与结束，退出时释放资源。"""
 
 import asyncio
+import gc
+import weakref
 
 import pytest
 
@@ -302,3 +304,25 @@ async def test_hook_cannot_hand_its_own_task_to_the_phase() -> None:
     with pytest.raises(LifecycleError, match="separate task"):
         async with Invalid():
             pytest.fail("cannot transfer the enter task")
+
+
+async def test_a_retained_successful_result_does_not_pin_the_graph_via_hook_context() -> None:
+    finish = asyncio.Event()
+
+    class Unit(Canary):
+        @start
+        def run(self) -> Running:
+            # The work itself does not capture this unit.
+            return Running(finish.wait())
+
+    async with Unit() as root:
+        reference = weakref.ref(root)
+        result = entry_of(root)
+        finish.set()
+        await result.wait()
+    del root
+    await asyncio.sleep(0)
+    gc.collect()
+    assert reference() is None
+    assert result.done()
+    await result.wait()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from time import perf_counter
+from weakref import ref
 
 from canary_framework.core.errors import LifecycleError
 from canary_framework.core.flow.entry import FINISHED, Entry
@@ -118,7 +119,7 @@ async def _layer(scope: Scope, phase: Phase) -> None:
 async def _step(
     scope: Scope, phase: Phase, key: type, waits: list[asyncio.Task[Entry | None]]
 ) -> Entry | None:
-    _hook_scope.set(scope)
+    _hook_scope.set(ref(scope))
     timing = scope._timings[key, phase] = Timing()
     started = None
     try:
