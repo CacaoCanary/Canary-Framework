@@ -25,6 +25,22 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ### Changed
 
+- Obtain `request.stream(scope="request")` before returning a response that needs live input.
+  Unfinished uploads crossing the call boundary need a finite execution budget. Ordinary
+  streaming responses can now observe disconnects during partial uploads.
+  流式响应需要继续读取上传时，请在返回前取得 `request.stream(scope="request")`。
+  未读完的跨阶段输入需要有限预算。普通流式响应现在能在上传中途断开时回收资源。
+
+- HTTP, WebSocket and provider inputs reject direct mutable container defaults at assembly.
+  Nonempty JSON bodies with an incompatible or repeated Content-Type return 415.
+  HTTP、WebSocket 和提供者的外部参数在装配时拒绝直接使用常见可变容器作为默认值。
+  非空 JSON 请求体显式指定错误或重复的媒体类型时返回 415。
+
+- OpenAPI preserves shared field constraints and typed response content, distinguishes
+  empty bodies from JSON null, and serves its built-in routes under `App.path`.
+  OpenAPI 合并同名字段约束，补充文字说明时保留响应模型，区分空正文与 JSON null。
+  内置文档路由跟随 `App.path`。
+
 - HTTP routes with no arguments or middleware can defer allocating the request. On the
   default h11 path, Server coalesces short writes and reuses each connection's idle timer.
   Explicit HTTP protocol choices are preserved.

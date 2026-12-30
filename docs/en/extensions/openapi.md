@@ -8,6 +8,10 @@ A plain `App` keeps its schema private. Subclass `OpenAPI` to enable three GET r
 | `/docs` | Swagger UI |
 | `/redoc` | ReDoc |
 
+With `App.path = "/billing"` the built-in routes move to `/billing/openapi.json`,
+`/billing/docs` and `/billing/redoc`. `Server` still forwards the original path. Declare
+business routes in full, for example `@get("/billing/orders")`. Proxy `root_path` handling stays unchanged.
+
 To inspect the contract without a server, install `canary-framework[app]`. Run this file to see which status codes appear for `/readers`.
 
 <!-- verify -->
@@ -56,11 +60,11 @@ if __name__ == "__main__":
 
 ```text title="python main.py"
 3.1.0 createReader
-201 409 422
+201 409 415 422
 ```
 
-`@post` supplies `201`. Body validation adds `422`. The author documents `409` with
-`@operation`. Remove that declaration and run it again to get `201 422`. Returning `409`
+`@post` supplies `201`. An incompatible JSON media type gives `415`. Invalid data gives `422`. The author documents `409` with
+`@operation`. Remove that declaration and run it again to get `201 415 422`. Returning `409`
 on duplicates still requires a check in your code. Here `build_document()` regenerates a
 dictionary for inspection. Live requests use the version cached at initialization.
 
@@ -75,9 +79,51 @@ Save this as `main.py` and run `uvicorn main:app` with uvicorn installed, or hav
 - Automatically generated operation IDs gain numeric suffixes when a method appears more than once. Explicit IDs must be unique. Use consistent parameter names for paths with the same shape, such as `/readers/{id}` for both reads and writes.
 - Ordinary parameter defaults appear in the document. Keep secrets out of signature defaults.
 
+### One field with several consumers
+
+```python
+from typing import Annotated
+from pydantic import Field
+from canary_framework.web.asgi.app import Inject, Query, get
+
+
+def page_size(n: Annotated[int, Query("limit"), Field(le=3)]) -> int:
+    return n
+
+
+class Search(OpenAPI):
+    @get("/search")
+    async def search(
+        self,
+        limit: Annotated[int, Field(ge=1, description="Page size", examples=[2])],
+        size: Annotated[int, Inject(page_size)],
+    ) -> int:
+        return size
+```
+
+`GET /search?limit=2` returns `200` with `2`. Both `0` and `4` give `422`. The document
+exposes one `limit`. Its `schema.allOf` includes `minimum: 1` and `maximum: 3`. If any
+consumer requires a field, it is required. Only a common default is published. Header names
+are case insensitive. Each shared provider contributes once. If consumers interpret one
+input as both a single value and repeated values, export reports both declaration sites.
+Canary does not solve arbitrary constraint combinations.
+
+Annotate `body` with `Annotated[Reader, Field(description="New reader", examples=[{"name": "Ada"}])]`.
+The description goes on this operation's `requestBody` and the examples stay on its schema.
+Other uses of `Reader` remain independent. Customize named examples and media variants in
+`build_document()`.
+
+### Empty bodies and JSON null
+
+| Declaration or value | Wire and document |
+| --- | --- |
+| `-> Reader | None` with default status | 200 with a reader or 204 with no body. Nested nullable fields still accept `null` |
+| Same annotation with `status=202` | Both variants use 202. The description mentions an optional body |
+| `Response.json(None)` | 200 with the four bytes `null`. Declare content explicitly for `-> Response` |
+
 ## Errors and security requirements
 
-Keys in `responses` can be HTTP status codes, ranges like `"5XX"` or `"default"`. Values can be descriptions, JSON model classes or complete OpenAPI Response objects. An explicit entry overrides the generated response.
+Keys in `responses` can be HTTP status codes, ranges like `"5XX"` or `"default"`. Values can be descriptions, JSON model classes or complete OpenAPI Response objects. A string such as `responses={201: "Created"}` changes only the description and preserves inferred content. A model specifies JSON content. A complete object replaces the whole response. Document business errors and middleware replacements explicitly.
 
 ```python
 from canary_framework.web.asgi.app import get

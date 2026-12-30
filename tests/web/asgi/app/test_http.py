@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import pytest
 
+from canary_framework import Context, LifecycleError
 from canary_framework.web.asgi.app import (
     ClientDisconnect,
     EventStream,
@@ -80,14 +81,16 @@ async def test_streaming_and_replay() -> None:
 async def test_streamed_response_can_read_request_without_losing_the_first_chunk() -> None:
     request = incoming(b"abc", b"def")
 
+    source = request.stream(scope="request")
+
     async def echo() -> AsyncIterator[bytes]:
-        # 给断连监听器机会先读一条消息。
+        # 即使响应已经开始，保留的上传流仍能从第一块开始读。
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        async for part in request.stream():
+        async for part in source:
             yield part
 
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(2), Context(budget=1):
         _, data = await outgoing(Response(echo()), request)
     assert data == b"abcdef"
 
@@ -126,13 +129,15 @@ async def test_disconnect_watcher_waits_for_the_last_upload_chunk() -> None:
     request = Request({"method": "POST"}, receive)
     received = []
 
+    source = request.stream(scope="request")
+
     async def echo() -> AsyncIterator[bytes]:
-        async for chunk in request.stream():
+        async for chunk in source:
             received.append(chunk)
             yield chunk
         await asyncio.Event().wait()
 
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(2), Context(budget=1):
         task = asyncio.create_task(outgoing(Response(echo()), request))
         await reading.wait()
         messages.put_nowait({"type": "http.request", "body": b"last"})
@@ -440,3 +445,224 @@ async def test_cancelled_parser_waits_for_the_file_writer(monkeypatch: pytest.Mo
     with pytest.raises(asyncio.CancelledError):
         await parsing
     assert len(files) == 1 and files[0].closed and files[0].size == 4
+
+
+@pytest.mark.parametrize("read", [False, True])
+async def test_returning_an_upload_releases_the_reader_before_or_after_first_read(
+    read: bool,
+) -> None:
+    messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    for i in range(12):
+        messages.put_nowait({"type": "http.request", "body": bytes([i]), "more_body": True})
+    messages.put_nowait({"type": "http.disconnect"})
+    request = Request({"method": "POST"}, messages.get)
+    source = request.stream(scope="request")
+
+    async def stream() -> AsyncIterator[bytes]:
+        if read:
+            assert await anext(source) == b"\x00"
+        await source.aclose()
+        yield b"started"
+        await asyncio.Event().wait()
+
+    async with asyncio.timeout(2), Context(budget=1):
+        with pytest.raises(ClientDisconnect):
+            await outgoing(Response(stream()), request)
+    assert messages.empty()
+
+
+async def test_stalled_input_expires_even_if_the_generator_never_requests_a_chunk() -> None:
+    request = incoming(b"waiting")
+    closed = asyncio.Event()
+    request.stream(scope="request")
+
+    async def output() -> AsyncIterator[bytes]:
+        try:
+            yield b"first"
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async with Context(budget=0.05):
+        with pytest.raises(TimeoutError):
+            await outgoing(Response(output()), request)
+    assert closed.is_set()
+
+
+async def test_last_upload_chunk_releases_budget_before_generator_resumes() -> None:
+    request = incoming(b"end")
+    source = request.stream(scope="request")
+
+    async def output() -> AsyncIterator[bytes]:
+        yield await anext(source)
+        await asyncio.sleep(0.1)
+        yield b"after"
+
+    async with Context(budget=0.05):
+        assert (await outgoing(Response(output()), request))[1] == b"endafter"
+
+
+async def test_unbudgeted_live_input_fails_before_headers_but_finished_input_is_fine() -> None:
+    request = incoming(b"one")
+    source = request.stream(scope="request")
+    with pytest.raises(LifecycleError, match="budget"):
+        await outgoing(Response(source), request)
+
+    request = incoming(b"two")
+    source = request.stream(scope="request")
+    assert await anext(source) == b"two"
+    assert (await outgoing(Response(source), request))[1] == b""
+
+
+async def test_call_cannot_open_or_resume_a_live_upload_during_send() -> None:
+    request = incoming(b"one", b"two")
+    source = request.stream()
+    assert await anext(source) == b"one"
+
+    async def output() -> AsyncIterator[bytes]:
+        with pytest.raises(LifecycleError):
+            await anext(source)
+        with pytest.raises(LifecycleError):
+            request.stream()
+        yield b"ok"
+
+    assert (await outgoing(Response(output()), request))[1] == b"ok"
+
+
+async def test_stream_scope_and_single_reader() -> None:
+    request = incoming(b"abc")
+    with pytest.raises(ValueError, match="scope"):
+        request.stream(scope="other")  # type: ignore[arg-type]
+    first = request.stream()
+    with pytest.raises(RuntimeError, match="consumed"):
+        request.stream(scope="request")
+    assert await anext(first) == b"abc"
+
+
+async def test_only_one_outstanding_receive_and_no_reentry_after_expiry() -> None:
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finished.set()
+        raise AssertionError
+
+    request = Request({"method": "POST"}, receive)
+    source = request.stream(scope="request")
+
+    async def output() -> AsyncIterator[bytes]:
+        yield await anext(source)
+
+    async with asyncio.timeout(2), Context(budget=1):
+        task = asyncio.create_task(outgoing(Response(output()), request))
+        await started.wait()
+        with pytest.raises(LifecycleError, match="Concurrent"):
+            await anext(source)
+        task.cancel("abort")
+        with pytest.raises(asyncio.CancelledError, match="abort"):
+            await task
+        assert finished.is_set()
+        with pytest.raises(LifecycleError, match="scope"):
+            await anext(source)
+
+
+async def test_discard_counts_previously_read_bytes_and_preserves_failure() -> None:
+    request = incoming(b"ab", b"cd", limit=3)
+    assert await anext(request.stream()) == b"ab"
+    closed = asyncio.Event()
+
+    async def stream() -> AsyncIterator[bytes]:
+        try:
+            yield b"x"
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async with asyncio.timeout(2):
+        with pytest.raises(HTTPError) as exc:
+            await outgoing(Response(stream()), request)
+    assert exc.value.status == 413 and closed.is_set()
+
+
+async def test_disconnect_after_final_send_does_not_cancel_cleanup() -> None:
+    messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    cleaning = asyncio.Event()
+    release = asyncio.Event()
+
+    class Body(AsyncIterator[bytes]):
+        def __init__(self) -> None:
+            self.closes = 0
+            self.sent = False
+
+        async def __anext__(self) -> bytes:
+            if self.sent:
+                await asyncio.sleep(0)
+                raise StopAsyncIteration
+            self.sent = True
+            return b"hello"
+
+        async def aclose(self) -> None:
+            self.closes += 1
+            cleaning.set()
+            await release.wait()
+
+    body = Body()
+    async with asyncio.timeout(2):
+        request = Request({"method": "GET"}, messages.get)
+        sending = asyncio.create_task(outgoing(Response(body), request))
+        await cleaning.wait()
+        messages.put_nowait({"type": "http.disconnect"})
+        await asyncio.sleep(0)
+        release.set()
+        assert (await sending)[1] == b"hello"
+        assert body.closes == 1
+
+
+@pytest.mark.parametrize(("method", "status"), [("HEAD", 200), ("GET", 204), ("GET", 304)])
+async def test_empty_messages_do_not_start_readers_or_require_a_budget(
+    method: str, status: int
+) -> None:
+    async def receive() -> dict[str, Any]:
+        pytest.fail("unexpected receive")
+
+    request = Request({"method": method}, receive)
+    source = request.stream(scope="request")
+    assert (await outgoing(Response(source, status=status), request))[1] == b""
+    with pytest.raises(LifecycleError):
+        await anext(source)
+
+
+async def test_expired_input_fails_before_sending_headers() -> None:
+    request = incoming(b"data")
+    source = request.stream(scope="request")
+    async with Context(budget=0):
+        with pytest.raises(TimeoutError, match="before send"):
+            await outgoing(Response(source), request)
+
+
+async def test_disconnect_cancels_a_blocked_header_send() -> None:
+    sending = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def send(message: Any) -> None:
+        sending.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    async def receive() -> dict[str, Any]:
+        await sending.wait()
+        return {"type": "http.disconnect"}
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b"never sent"
+
+    async with asyncio.timeout(0.5):
+        with pytest.raises(ClientDisconnect):
+            await Request({"method": "GET"}, receive).respond(Response(body()), send)
+    assert cancelled.is_set()

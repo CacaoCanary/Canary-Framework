@@ -54,6 +54,8 @@ lab: architecture
 | --- | --- | --- |
 | 父预算 5 秒，子预算 30 秒 | 两者截止时间相同。无预算的执行不读取时钟，准入只检查入口单元。 | `tests/core/test_budget.py`、`test_context.py` |
 | 两个请求共用一个池，另一个源收到重定向 | 两个请求的绑定独立。启用传播时拒绝跨源发送。网络各阶段超时只会收紧。 | `tests/web/test_client.py`、`test_downstream.py` |
+| 上传只发一半，收到首块响应后断开 | 未读和读过一块两条路径都关闭响应流，资源收到 `ClientDisconnect`。显式保留的输入超时走 `TimeoutError`。 | `tests/web/asgi/server/test_protocol.py`、`app/test_http.py` |
+| 接口和嵌套提供者校验同一个参数 | 实际生效的上下限都进入文档。不同取值方式在导出时给出声明位置。 | `tests/web/asgi/app/test_openapi.py` |
 | 监听器在注册过程中结束 | 直接依赖者在启动钩子返回时检查监听器并回滚。已就绪的其他单元继续由宿主管理。 | `tests/web/asgi/server/test_server.py` |
 | 同一单元的两项持续工作先后结束 | 第一项结束就关闭本单元的新准入。`wait()` 等两项都结束。重启后旧句柄仍对应原来一轮。 | `tests/core/test_entry.py` |
 | 增加协议或依赖 | 核心保持零第三方依赖。HTTPX 留在 `web.client`，其他 Web 包可单独安装。 | `tests/test_layering.py` |
@@ -154,6 +156,11 @@ lab: architecture
    按需校验响应后，中间件逐层返回。
 4. 先退出 `call` 作用域，再发送 HTTP 响应。流式发送结束或断开后退出 `request` 作用域、
    关闭上传文件。最后由监控层记录结果和总耗时。
+
+ASGI 用同一个 `receive` 传递上传块和断开通知。多个读取者会抢走彼此的消息，预读一块又会
+在上传更长时停住。因此默认在 `call` 结束时把读取权交给断开监听任务。只有显式取得
+[跨阶段的上传流](extensions/http.md) 才把这次移交延后到读完、关闭或预算耗尽。
+截止时间来自 `Context`，由 HTTP 层执行。发送和监听任务都退出后，进入 `request` 的任务才释放资源。
 
 WebSocket 在握手阶段绑定参数。两种作用域都覆盖接口中的收发循环，缓存按连接隔离。
 

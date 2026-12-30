@@ -138,7 +138,7 @@ quote-style = "double"
 python_version = "3.12"
 strict = true
 # comparison.py 是使用独立 PEP 723 依赖的历史版本对照。
-files = ["src", "tests", "benchmarks/context.py", "benchmarks/web.py"]
+files = ["src", "tests", "benchmarks/context.py", "benchmarks/stream.py", "benchmarks/web.py"]
 warn_unused_configs = true
 warn_unused_ignores = true
 disallow_incomplete_defs = true

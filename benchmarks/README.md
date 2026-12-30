@@ -30,6 +30,48 @@ PYTHONHASHSEED=0 PYTHONPATH=src taskset -c 8,12 .venv/bin/python benchmarks/web.
 只测本机明文 HTTP/1.1、32 条非流水线长连接。TLS、跨机网络、入参校验、依赖注入、
 流式响应和多跳服务调用需要各自的负载测试。
 
+### Web 生命周期与契约改造复测
+
+2026-12-30，Linux、CPython 3.12.12、Uvicorn 0.54.0、h11 0.16.0。按上面的命令轮测六轮。
+短 JSON 路由使用 `Server → App → Router` 全链路，包含 500 条额外路由。
+
+| 服务 | 请求/秒中位数 | 占裸 ASGI 比例 |
+| --- | ---: | ---: |
+| 裸 ASGI | 11,460.9 | 100.00% |
+| Canary，原生 h11 | 9,582.8 | 83.61% |
+| Canary，默认协议 | 11,089.3 | 96.76% |
+
+用同一份脚本切换 `PYTHONPATH`，旧版指 `67f8127`。以下两条命令均在仓库根目录执行，
+测旧版时把 `src` 换成旧版快照的 `src` 绝对路径。
+
+```bash
+PYTHONHASHSEED=0 PYTHONPATH=src taskset -c 4 .venv/bin/python benchmarks/context.py --web
+PYTHONHASHSEED=0 PYTHONPATH=src taskset -c 4 .venv/bin/python benchmarks/stream.py
+```
+
+`context.py` 在进程内直接调用 ASGI 应用，取五轮中位数。`stream.py` 按旧新、新旧、旧新
+的顺序运行，取三个进程各自中位数的中位数。每个进程预热 200 次、采样 5,000 次流式调用。
+首块从调度请求开始计到首次提交非空响应块，回收从外部取消请求计到请求级资源完成清理。
+初始化使用 500 个独立操作名的动态路由，预热一次，测九次。
+
+| 项目 | 旧版 | 本次 |
+| --- | ---: | ---: |
+| 普通 ASGI 应用调用 | 5.61 µs | 5.59 µs |
+| 两个参数共用一个提供者 | 10.45 µs | 10.62 µs |
+| 外层 Monitor | 11.46 µs | 10.69 µs |
+| 流式首块 | 34.10 µs | 35.37 µs |
+| 取消到归还 | 25.71 µs | 21.81 µs |
+| App 初始化 | 28.11 ms | 28.39 ms |
+| OpenAPI 初始化 | 54.67 ms | 56.97 ms |
+
+流式首块多 1.27 µs，取消到归还少 3.90 µs。OpenAPI 在装配时多用 2.30 ms。进程内结果
+包含调度波动，不能据此预测真实网络延迟。
+
+另用 `tracemalloc` 独立采样五次，按需生成 64 KiB 的输入块。输入从 1 块增至 128 块，
+新版实际消费 1 块和 128 块，峰值分别为 75.1 和 75.3 KiB。旧版两次都只读取了第一块，
+峰值均为 79.4 KiB。这项测试记录整个交换的 Python 分配峰值，未计入操作系统和服务器缓冲。
+半包断开后的实际归还另由 `tests/web/asgi/server/test_protocol.py` 的 TCP 用例验证。
+
 ### 两轮优化之间的变化
 
 2026-12-29，Linux，AMD Ryzen 7 6800H，CPython 3.12.12，asyncio，Uvicorn 0.54.0，

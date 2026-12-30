@@ -224,6 +224,25 @@ class Readers(Router):
 - `Body()` 读取整个 JSON 请求体，`bytes` 读取原始字节。没有注解的 `body` 接受任意 JSON。一个接口连同所有提供者最多声明一个请求体，不能与表单混用。
 - WebSocket 握手支持路径、查询、请求头与 Cookie。
 
+非空 JSON 请求体接受 `application/json` 和 `application/…+json`，可以带 `charset` 等参数。
+省略 `Content-Type` 时仍按 JSON 解析。显式指定其他类型或重复该头时返回 415。
+原始 `bytes` 不受此限制。空请求体按缺少输入处理。
+
+### 省略参数时，谁创建默认值
+
+输入缺省时，Canary 省略对应关键字，由 Python 使用函数默认值。Python 在定义函数时创建默认值，
+两个请求可能修改同一个列表。HTTP、WebSocket 和提供者的外部参数直接引用 `list`、`dict`、
+`set` 或 `bytearray` 默认值时，应用会在装配时报 `DeclarationError`，通过变量引用也一样。
+
+| 需求 | 写法 |
+| --- | --- |
+| 只读的重复查询参数 | `tag: tuple[str, ...] = ()` |
+| 请求内要修改列表 | `tag: list[str] | None = None`，函数内创建列表或复制输入 |
+| 本次请求内共享状态 | [Inject](injection.md) 或 `Context` |
+| Pydantic 模型字段 | `Field(default_factory=list)` |
+
+检查只看直接声明的默认值。嵌套对象和自定义实例的共享由应用负责。
+
 校验失败应答 422，一次报告全部出错的形参：
 
 ```json

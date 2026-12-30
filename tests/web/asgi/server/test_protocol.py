@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 import pytest
 
 from canary_framework import Context, dep, init
-from canary_framework.web.asgi.app import App, WebSocket, get, websocket
+from canary_framework.web.asgi.app import (
+    App,
+    OpenAPI,
+    Request,
+    Response,
+    WebSocket,
+    get,
+    post,
+    websocket,
+)
 from canary_framework.web.asgi.server import Server
 from canary_framework.web.asgi.server.http import BufferedH11, _Writes
 
@@ -246,6 +258,137 @@ async def test_continue_does_not_wait_for_the_request_body() -> None:
             writer.write(b"ok")
             assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200 ")
             assert await reader.read() == b"ok"
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+@pytest.mark.parametrize("mode", ["unread", "partial", "deferred", "returned", "stalled"])
+@pytest.mark.parametrize("http", [BufferedH11, "h11"])
+async def test_disconnect_with_unfinished_upload_releases_stream_and_request(
+    mode: str, http: Any
+) -> None:
+    events: list[str] = []
+    released = asyncio.Event()
+    unblock = asyncio.Event()
+
+    @asynccontextmanager
+    async def resource() -> AsyncIterator[None]:
+        try:
+            yield
+        except BaseException as exc:
+            events.append(type(exc).__name__)
+            raise
+        finally:
+            events.append("release")
+            released.set()
+
+    class Api(App):
+        budget = 0.15 if mode == "stalled" else 2
+
+        @post("/")
+        async def watch(self, request: Request) -> Response:
+            await request.enter(resource())
+            source = None
+            if mode == "partial":
+                await anext(request.stream())
+            elif mode != "unread":
+                source = request.stream(scope="request")
+
+            async def stream() -> AsyncIterator[bytes]:
+                try:
+                    if source is not None and mode == "returned":
+                        await anext(source)
+                        await source.aclose()
+                    yield b"start"
+                    if source is not None and mode == "deferred":
+                        async for chunk in source:
+                            yield chunk
+                    await unblock.wait()
+                finally:
+                    events.append("closed")
+
+            return Response(stream())
+
+    class Gateway(Server, http=http, timeout_graceful_shutdown=1):
+        port = 0
+        api = dep(Api)
+
+    async with asyncio.timeout(4), Gateway() as server:
+        reader, writer = await asyncio.open_connection(server.host, server.port)
+        try:
+            writer.write(b"POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 6\r\n\r\nabc")
+            await reader.readuntil(b"start\r\n")
+            if mode == "deferred":
+                await reader.readuntil(b"c\r\n")
+            writer.close()
+            await writer.wait_closed()
+            await asyncio.wait_for(released.wait(), 1)
+            reason = "TimeoutError" if mode == "stalled" else "ClientDisconnect"
+            assert events == ["closed", reason, "release"]
+        finally:
+            unblock.set()
+            writer.close()
+            await writer.wait_closed()
+
+
+async def test_builtin_docs_follow_the_application_dispatch_prefix_only() -> None:
+    class Root(OpenAPI):
+        title = "Root"
+
+    class Billing(OpenAPI):
+        title = "Billing"
+        path = "/billing"
+
+        @get("/billing/ping")
+        async def ping(self) -> str:
+            return "pong"
+
+        @get("/other")
+        async def other(self) -> None: ...
+
+    class Gateway(Server):
+        port = 0
+        root = dep(Root)
+        billing = dep(Billing)
+
+    async with (
+        Gateway() as server,
+        httpx.AsyncClient(base_url=f"http://{server.host}:{server.port}") as client,
+    ):
+        assert (await client.get("/openapi.json")).json()["info"]["title"] == "Root"
+        for page in ("/billing/docs", "/billing/redoc"):
+            assert "./openapi.json" in (await client.get(page)).text
+        doc = (await client.get("/billing/openapi.json")).json()
+        assert doc["info"]["title"] == "Billing"
+        assert set(doc["paths"]) == {"/billing/ping", "/other"}
+        assert (await client.get("/billing/ping")).json() == "pong"
+        assert (await client.get("/billing/other")).status_code == 404
+
+
+async def test_discarding_an_unread_body_does_not_request_continue() -> None:
+    class Api(App):
+        @post("/")
+        async def reject(self) -> Response:
+            async def body() -> AsyncIterator[bytes]:
+                await asyncio.sleep(0)
+                yield b"done"
+
+            return Response(body(), status=403)
+
+    class Gateway(Server):
+        port = 0
+        api = dep(Api)
+
+    async with asyncio.timeout(3), Gateway() as server:
+        reader, writer = await asyncio.open_connection(server.host, server.port)
+        try:
+            writer.write(
+                b"POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\n"
+                b"Expect: 100-continue\r\nConnection: close\r\n\r\n"
+            )
+            assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 403 ")
+            assert b"done" in await reader.read()
         finally:
             writer.close()
             await writer.wait_closed()

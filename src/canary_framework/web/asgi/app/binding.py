@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import re
 import typing
 from collections.abc import Callable
 from typing import Any
@@ -26,6 +27,7 @@ from canary_framework.web.asgi.app.websocket import WebSocket
 _MISSING: Any = inspect.Parameter.empty
 _MANY = (list, set, frozenset, tuple)
 _JSON = "application/json"
+_JSON_SUFFIX = re.compile(r"application/[!#$%&'*+.^_`|~0-9a-z-]+\+json")
 
 
 class Param:
@@ -43,9 +45,11 @@ class Param:
     """
 
     __slots__ = (
+        "_json",
         "_many",
         "_provider",
         "_validate",
+        "_where",
         "alias",
         "annotation",
         "default",
@@ -70,10 +74,17 @@ class Param:
         self.annotation = annotation
         self.default = default
         self._provider = provider
+        self._where = where
         if source in ("request", "websocket", "context", "inject"):
             return
+        if isinstance(default, list | dict | set | bytearray):
+            raise DeclarationError(
+                f"{where}.{name}: mutable default shared across requests. "
+                "Use None and create a value in the function, or use an immutable tuple."
+            )
         inner = base_type(non_nullable(annotation))
         self._many = typing.get_origin(inner) in _MANY or inner in _MANY
+        self._json = source == "body" and inner is not bytes
         if source == "file":
             if inner is not UploadFile and inner != list[UploadFile]:
                 raise DeclarationError(f"{where}: {name} expects UploadFile or list[UploadFile]")
@@ -82,11 +93,7 @@ class Param:
             adapter = TypeAdapter(annotation)
         except Exception as exc:
             raise DeclarationError(f"{where}: cannot validate {name}: {annotation!r}") from exc
-        self._validate = (
-            adapter.validate_json
-            if source == "body" and inner is not bytes
-            else adapter.validate_python
-        )
+        self._validate = adapter.validate_json if self._json else adapter.validate_python
 
     @property
     def inputs(self) -> tuple[Param, ...]:
@@ -123,7 +130,8 @@ class Endpoint:
     ``body`` 或 ``Request`` 形参，返回值被忽略。
 
     没有注解的形参按 ``str``。校验交给 pydantic（请求体按它的 JSON 模式，直接校验原始字节）；
-    失败时应答 422，``detail`` 是错误列表。
+    非空 JSON 请求体显式指定不兼容的媒体类型时应答 415。校验失败时应答 422，
+    ``detail`` 是错误列表。外部参数不能直接使用常见可变容器作默认值。
 
     ``async def`` 的方法在事件循环里运行；普通 ``def`` 的方法放进线程池，里面的阻塞调用因此
     不会卡住别的请求。
@@ -392,6 +400,8 @@ async def _read(
             assert isinstance(connection, Request)  # WebSocket 接口在建表时就拒绝了 body
             value: Any = await connection.body()
             absent = not value
+            if not absent and param._json:
+                _check_json_media(connection)
         elif source == "path":
             value, absent = connection.path_params[param.alias], False
         elif source == "cookie":
@@ -419,8 +429,6 @@ async def _read(
         if absent:
             if param.required:
                 errors.append({"loc": _loc(param), "msg": "Field required", "type": "missing"})
-            else:
-                arguments[param.name] = param.default
             continue
         try:
             arguments[param.name] = param._validate(value)
@@ -429,6 +437,15 @@ async def _read(
                 loc = [*_loc(param), *item["loc"]]
                 errors.append({"loc": loc, "msg": item["msg"], "type": item["type"]})
     return arguments
+
+
+def _check_json_media(request: Request) -> None:
+    types = request.headers.getlist("content-type")
+    if not types:
+        return
+    media = types[0].partition(";")[0].strip().lower()
+    if len(types) != 1 or (media != _JSON and not _JSON_SUFFIX.fullmatch(media)):
+        raise HTTPError(415)
 
 
 async def invoke(call: Callable[..., Any], /, *args: Any) -> Any:
@@ -441,6 +458,10 @@ async def invoke(call: Callable[..., Any], /, *args: Any) -> Any:
     return await run_sync(call, *args)
 
 
+def _none_status(status: int) -> int:
+    return 204 if status == 200 else status
+
+
 def respond(result: Any, status: int = 200, dump: Callable[[Any], bytes] = to_json) -> Response:
     """Turn what a method returned into a response.
 
@@ -450,7 +471,7 @@ def respond(result: Any, status: int = 200, dump: Callable[[Any], bytes] = to_js
     if isinstance(result, Response):
         return result
     if result is None:
-        return Response(status=204 if status == 200 else status)
+        return Response(status=_none_status(status))
     return Response(dump(result), status=status, media_type=_JSON)
 
 

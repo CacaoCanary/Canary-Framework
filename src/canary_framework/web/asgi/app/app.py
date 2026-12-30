@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any, Never
+from typing import Any, ClassVar, Never
 
 from canary_framework.core import (
     Canary,
@@ -105,6 +105,8 @@ class App(Canary):
     #: 全部接口，只读，``@init`` 之后可用。自己的在前，然后是依赖的路由单元的，按声明顺序。
     #: WebSocket 接口也在其中，``method`` 是 ``"WEBSOCKET"``。
     endpoints: tuple[Endpoint, ...]
+    # 只有应用自带的辅助路由随分发前缀移动。业务路由始终使用完整路径。
+    _relative_routes: ClassVar[tuple[Callable[..., Any], ...]] = ()
 
     async def __call__(
         self, scope: MutableMapping[str, Any], receive: _Receive, send: _Send
@@ -170,7 +172,9 @@ class App(Canary):
         http, sockets = Table(), Table()
         endpoints = []
         outer = layers_of(self)
-        for path, route, call, chain in mounts(self, "", outer):
+        for template, route, call, chain in mounts(self, "", outer):
+            relative = getattr(call, "__func__", None) in self._relative_routes
+            path = self.path.rstrip("/") + template if relative else template
             table = sockets if route.method == WEBSOCKET else http
             endpoints.append(table.add(path, route, call, chain))
         handlers: _Handlers = {}
@@ -236,6 +240,8 @@ class _Web:
                                     response = await self._answer(request)
                                 else:
                                     response = await self._recover(request, failure)
+                                if request._upload is not None:
+                                    await request._handoff(response)
                         sending = True
                         if (
                             request is None
@@ -251,6 +257,8 @@ class _Web:
                 except Exception as exc:
                     if sending or isinstance(exc, ClientDisconnect):
                         raise
+                    if request is not None:
+                        request._rollback()
                     if failure is not None:
                         # 错误处理器本身失败时不再递归调用处理器。
                         assert request is not None

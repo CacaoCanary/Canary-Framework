@@ -66,7 +66,9 @@ class ReaderApi(Router, prefix="/readers"):
     readers = dep(Readers)
 
     @get
-    async def search(self, keyword: str | None = None, tag: list[int] = [], limit: int = 20) -> Any:  # noqa: B006
+    async def search(
+        self, keyword: str | None = None, tag: tuple[int, ...] = (), limit: int = 20
+    ) -> Any:
         return {"keyword": keyword, "tag": tag, "limit": limit}
 
     @get("/{reader_id}")

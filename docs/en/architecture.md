@@ -60,6 +60,8 @@ For each change, identify who owns the resource, who observes the outcome and wh
 | --- | --- | --- |
 | Parent budget of 5 seconds, child budget of 30 | Equal deadlines. Unbounded contexts skip clock reads. Admission checks only the entry unit. | `tests/core/test_budget.py` and `test_context.py` |
 | Two requests share a pool and a redirect targets another origin | Bindings stay isolated. Forwarding rejects the cross-origin send. Network timeouts can only shrink. | `tests/web/test_client.py` and `test_downstream.py` |
+| Client disconnects halfway through an upload after the first response chunk | Both unread and partially read uploads close the response and release resources with `ClientDisconnect`. An expired explicit borrow raises `TimeoutError`. | `tests/web/asgi/server/test_protocol.py` and `app/test_http.py` |
+| An endpoint and a nested provider validate one field | Both bounds appear in the document. Incompatible interpretations identify both declarations at export. | `tests/web/asgi/app/test_openapi.py` |
 | Listener exits during registration | A direct dependent checks again after its startup hooks and rolls back. The host retains control of already started units. | `tests/web/asgi/server/test_server.py` |
 | Two ongoing tasks on one unit finish at different times | First exit closes local admission. `wait()` waits for both. Old handles keep their original result after restart. | `tests/core/test_entry.py` |
 | A protocol or dependency is added | The core still imports only the standard library. HTTPX stays in `web.client` and the other web extras install independently. | `tests/test_layering.py` |
@@ -171,6 +173,13 @@ reads this same table without invoking providers.
 4. The `call` scope closes before HTTP transmission. After the last chunk or a disconnect,
    the `request` scope closes, uploaded files are released and the monitor records the
    outcome and elapsed time.
+
+ASGI delivers uploads and disconnects through the same `receive`. Two readers could steal
+each other's messages. Prefetching one chunk would stall on a longer upload. By default,
+the disconnect watcher takes over when `call` ends. An [explicit upload borrow](extensions/http.md)
+defers that transfer until the input ends, is closed or expires. HTTP enforces the deadline
+supplied by `Context`. The task that entered `request` releases its resources only after the
+writer and watcher have both exited.
 
 WebSocket endpoints bind inputs at handshake time. Both scopes span the message loop
 and each connection has its own provider cache.

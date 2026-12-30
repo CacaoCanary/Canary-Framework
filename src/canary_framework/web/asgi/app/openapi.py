@@ -8,21 +8,23 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from html import escape
 from http import HTTPStatus
+from itertools import chain
 from typing import Any, ClassVar, get_origin
 
 from pydantic import TypeAdapter
+from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode
 from pydantic_core import core_schema, to_json, to_jsonable_python
 
 from canary_framework.core import DeclarationError, init
 from canary_framework.web.asgi.app.app import App
-from canary_framework.web.asgi.app.binding import Endpoint, Param
-from canary_framework.web.asgi.app.http import Response
+from canary_framework.web.asgi.app.binding import Endpoint, Param, _none_status
+from canary_framework.web.asgi.app.http import Response, _empty
 from canary_framework.web.asgi.app.params import base_type, non_nullable
 from canary_framework.web.asgi.app.routes import WEBSOCKET, get
 
@@ -114,70 +116,103 @@ class _Schemas:
         return dict(definitions.get("$defs", {}))
 
 
-def _inputs(params: Iterable[Param]) -> Iterator[Param]:
-    """Iterate the public inputs, including those consumed by providers."""
-    for param in params:
-        if param.source == "inject":
-            yield from _inputs(param.inputs)
-        elif param.source not in ("request", "websocket", "context"):
-            yield param
+def _fields(endpoint: Endpoint) -> dict[tuple[str, str], list[Param]]:
+    """Use the compiled provider order, visiting shared dependencies only once."""
+    groups: dict[tuple[str, str], list[Param]] = {}
+    inputs = chain.from_iterable(provider.params for provider in endpoint._providers)
+    for param in chain(endpoint.params, inputs):
+        source = param.source
+        if source in ("request", "websocket", "context", "inject"):
+            continue
+        name = param.alias.lower() if source == "header" else param.alias
+        # 文件和文本共享表单的名字空间。不能将同一个值同时解释成两种编码。
+        key = ("form" if source == "file" else source, name)
+        group = groups.setdefault(key, [])
+        if group:
+            first = group[0]
+            if first.source != source or base_type(non_nullable(first.annotation)) != base_type(
+                non_nullable(param.annotation)
+            ):
+                raise DeclarationError(
+                    f"OpenAPI: conflicting {key[0]} field {name!r} at "
+                    f"{first._where}.{first.name} and {param._where}.{param.name}"
+                )
+        group.append(param)
+    return groups
 
 
-def _request(params: Iterable[Param], schemas: _Schemas) -> _JSON:
+def _field_schema(group: list[Param], required: bool, schemas: _Schemas) -> _JSON:
+    """Intersect constraints. A default must apply to every consumer."""
+    first = group[0]
+    if first.source == "file":
+        binary: _JSON = {"type": "string", "format": "binary"}
+        if get_origin(base_type(non_nullable(first.annotation))) is list:
+            return {"type": "array", "items": binary}
+        return binary
+    if first.source == "body" and not first._json:
+        return schemas.add(non_nullable(first.annotation))
+
+    parts = [schemas.add(first.annotation)]
+    parts.extend(schemas.add(p.annotation) for p in group[1:] if p.annotation != first.annotation)
+    schema = parts[0] if len(parts) == 1 else {"allOf": parts}
+    if not required:
+        default = to_jsonable_python(first.default)
+        if all(to_jsonable_python(p.default) == default for p in group[1:]):
+            schema["default"] = default
+    return schema
+
+
+def _field_description(group: list[Param]) -> _JSON:
+    # 只复制当前使用位置的说明，模型本身及示例仍由 pydantic 生成。
+    descriptions = dict.fromkeys(
+        field.description
+        for param in group
+        for field in getattr(param.annotation, "__metadata__", ())
+        if isinstance(field, FieldInfo) and field.description
+    )
+    return {"description": "\n\n".join(descriptions)} if descriptions else {}
+
+
+def _request(endpoint: Endpoint, schemas: _Schemas) -> _JSON:
     """Group ordinary parameters, JSON bodies and form parts by wire name."""
-    selected: dict[tuple[str, str], Param] = {}
-    for param in _inputs(params):
-        name = param.alias
-        if param.source == "header":
-            name = name.lower()
-        key = param.source, name
-        if key not in selected or (param.required and not selected[key].required):
-            selected[key] = param
-
     request: _JSON = {}
     fields: _JSON = {}
     required = []
     multipart = False
-    for (source, name), param in selected.items():
-        present = non_nullable(param.annotation)
-        inner = base_type(present)
-        raw = source == "body" and inner is bytes
-        if source == "file":
-            schema: _JSON = {"type": "string", "format": "binary"}
-            if get_origin(inner) is list:
-                schema = {"type": "array", "items": schema}
-        else:
-            # 原始字节流可省略，但在线上传输时没有 JSON null 这种取值。
-            schema = schemas.add(present if raw else param.annotation)
-            if not param.required and source != "path" and not raw:
-                schema["default"] = to_jsonable_python(param.default)
-
+    for (source, name), group in _fields(endpoint).items():
+        first = group[0]
+        mandatory = any(param.required for param in group)
+        schema = _field_schema(group, mandatory, schemas)
         if source == "body":
-            media = "application/octet-stream" if raw else _JSON_MEDIA
+            media = _JSON_MEDIA if first._json else "application/octet-stream"
             request["requestBody"] = {
-                "required": param.required,
+                **_field_description(group),
+                "required": mandatory,
                 "content": {media: {"schema": schema}},
             }
-        elif source in ("file", "form"):
-            multipart |= source == "file"
+        elif source == "form":
+            multipart |= first.source == "file"
             fields[name] = schema
-            if param.required:
+            if mandatory:
                 required.append(name)
         else:
             request.setdefault("parameters", []).append(
                 {
+                    **_field_description(group),
                     "in": source,
                     "name": name,
                     "schema": schema,
-                    "required": source == "path" or param.required,
+                    "required": mandatory,
                 }
             )
     if fields:
         form: _JSON = {"type": "object", "properties": fields}
         if required:
             form["required"] = required
-        media = "multipart/form-data" if multipart else "application/x-www-form-urlencoded"
-        request["requestBody"] = {"required": bool(required), "content": {media: {"schema": form}}}
+        content = {"multipart/form-data": {"schema": form}}
+        if not multipart:
+            content["application/x-www-form-urlencoded"] = {"schema": form}
+        request["requestBody"] = {"required": bool(required), "content": content}
     return request
 
 
@@ -188,33 +223,59 @@ def _response(code: str, model: Any, schemas: _Schemas) -> _JSON:
     except ValueError:
         description = "Response"
     response: _JSON = {"description": description}
+    inner = base_type(model)
     if (
-        model is not Any
-        and model is not type(None)
-        and not (isinstance(model, type) and issubclass(model, Response))
-        and code not in ("204", "304")
+        inner is not Any
+        and inner is not type(None)
+        and not (isinstance(inner, type) and issubclass(inner, Response))
+        and not (code.isdigit() and _empty(int(code)))
     ):
         response["content"] = {_JSON_MEDIA: {"schema": schemas.add(model, "serialization")}}
     return response
 
 
+def _success(endpoint: Endpoint, declared: _JSON, schemas: _Schemas) -> dict[str, _JSON]:
+    """A top-level None is an empty message. Nested nulls are still JSON values."""
+    responses: dict[str, _JSON] = {}
+    model = non_nullable(endpoint.returns)
+    empty = str(_none_status(endpoint.status))
+    status = str(endpoint.status)
+    if base_type(model) is type(None):
+        return {empty: _response(empty, type(None), schemas)}
+    if status not in declared or isinstance(declared[status], str):
+        responses[status] = _response(status, Any if endpoint.method == "HEAD" else model, schemas)
+    if model != endpoint.returns:
+        if empty != status:
+            responses[empty] = _response(empty, type(None), schemas)
+        elif "content" in responses.get(status, {}):
+            responses[status]["description"] += ". The response body may be empty."
+    return responses
+
+
 def _describe(endpoint: Endpoint, meta: _Operation, schemas: _Schemas) -> _JSON:
     """Translate one operation to OpenAPI, leaving references for the batch pass."""
-    result = _request(endpoint.params, schemas)
-    status = 204 if endpoint.returns is type(None) and endpoint.status == 200 else endpoint.status
+    result = _request(endpoint, schemas)
     declared = {str(code): value for code, value in (meta.responses or {}).items()}
-    responses: dict[str, _JSON] = {}
-    if str(status) not in declared:
-        responses[str(status)] = _response(str(status), endpoint.returns, schemas)
+    responses = _success(endpoint, declared, schemas)
     if result:
         responses.setdefault("422", {"description": "Request validation failed"})
+    if body := result.get("requestBody"):
+        content = body["content"]
+        if _JSON_MEDIA in content:
+            responses.setdefault(
+                "415", {"description": "Expected application/json or application/*+json"}
+            )
+        elif "application/octet-stream" not in content:
+            responses.setdefault("400", {"description": "Malformed form data"})
+            responses.setdefault("415", {"description": "Expected form data"})
+            responses.setdefault("413", {"description": "Form limit exceeded"})
     for code, value in declared.items():
         if not re.fullmatch(r"default|[1-5](?:[0-9]{2}|XX)", code):
             raise DeclarationError(f"{endpoint.name}: invalid response code {code!r}")
         if isinstance(value, type):
             responses[code] = _response(code, value, schemas)
         elif isinstance(value, str):
-            responses[code] = {"description": value}
+            responses.setdefault(code, {})["description"] = value
         else:
             if "description" not in value and "$ref" not in value:
                 raise DeclarationError(f"{endpoint.name}: response {code} needs a description")
@@ -310,13 +371,21 @@ class OpenAPI(App):
 
     def build_document(self) -> _JSON:
         """Generate the document once after the routes are assembled."""
-        return openapi(
+        document = openapi(
             self.endpoints,
             self.title,
             self.version,
             description=self.description,
             security_schemes=self.security_schemes,
         )
+        if self.max_body_size is not None:
+            for path in document["paths"].values():
+                for operation in path.values():
+                    if "requestBody" in operation:
+                        operation["responses"].setdefault(
+                            "413", {"description": "Request body too large"}
+                        )
+        return document
 
     @init
     def _describe_api(self) -> None:
@@ -347,6 +416,8 @@ class OpenAPI(App):
             '<script>Redoc.init("./openapi.json",{disableGoogleFont:true},'
             'document.getElementById("redoc"))</script>'
         )
+
+    _relative_routes = (openapi_json, swagger_ui, redoc)
 
     def _page(self, body: str) -> Response:
         html = (

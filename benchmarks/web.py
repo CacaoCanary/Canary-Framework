@@ -166,7 +166,7 @@ def serve_canary(port: int, routes: int, **options: Any) -> None:
             self,
             q: str,
             limit: int = 20,
-            tag: list[str] = [],  # noqa: B006
+            tag: tuple[str, ...] = (),
         ) -> dict[str, Any]:
             return {"q": q, "limit": limit, "tag": tag}
 
