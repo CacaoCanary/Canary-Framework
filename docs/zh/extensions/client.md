@@ -35,7 +35,7 @@ lab: client
 Cloud 只依赖核心和 HTTPX，可以单独使用。下面的[网关示例](#gateway)只需要 `[app,cloud]`。
 Cloud 与 Web 的接口都遵循[扩展兼容性约定](../versioning.md#extensions)。
 
-??? info "从 2.0 源码运行示例"
+??? info "从源码运行示例"
     在仓库根目录执行 `pip install ".[cloud]"`。要同时运行网关示例，执行 `pip install ".[app,cloud]"`。
 
 ## 跟踪两次查询 {#calls}

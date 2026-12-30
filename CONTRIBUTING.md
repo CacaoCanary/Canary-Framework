@@ -6,9 +6,9 @@ bug reports are all welcome.
 
 提问请到 [Discussions · Q&A](https://github.com/CacaoCanary/Canary-Framework/discussions/categories/q-a)；
 新 API 或行为变化请先到 [Discussions · Ideas](https://github.com/CacaoCanary/Canary-Framework/discussions/categories/ideas)
-讨论，再写代码（见 [项目治理](https://github.com/CacaoCanary/Canary-Framework/blob/main/GOVERNANCE.md)）。
+讨论，再写代码（见 [项目治理](https://github.com/CacaoCanary/Canary-Framework/blob/main/.github/GOVERNANCE.md)）。
 Ask questions in Discussions · Q&A. Propose new APIs or behaviour changes in Discussions · Ideas
-before writing code (see [Governance](https://github.com/CacaoCanary/Canary-Framework/blob/main/GOVERNANCE.md)).
+before writing code (see [Governance](https://github.com/CacaoCanary/Canary-Framework/blob/main/.github/GOVERNANCE.md)).
 
 ## 需求边界 / Scope
 
@@ -38,28 +38,22 @@ Use `uv sync --extra dev` for code and tests. Add `--extra docs` to build the do
 3. 本地跑通全部检查 / Run all checks locally:
 
 ```bash
-uv run ruff check src/ tests/ benchmarks/           # lint
-uv run ruff format --check src/ tests/ benchmarks/  # 格式检查 / format check
-uv run mypy                                         # 类型检查 / type check
+uv run ruff check src/ tests/                         # lint
+uv run ruff format --check src/ tests/                # 格式检查 / format check
+uv run mypy                                          # 类型检查 / type check
 uv run pytest --cov=src/canary_framework --cov-fail-under=95   # 测试 + 覆盖率 / tests + coverage
-uv run mkdocs build --strict                # 改了文档时 / when docs changed
+uv run mkdocs build --strict                          # 改了文档时 / when docs changed
 ```
 
 4. 提交 PR。行为变化须同时更新中英文文档与 `CHANGELOG.md` 的 `[Unreleased]` 一节。
    Open a PR. Behaviour changes must update the English and Chinese docs and the
    `[Unreleased]` section of `CHANGELOG.md`.
 
-Ruff 同时检查库、测试和基准脚本，覆盖异步阻塞、忙等、异常断言和导入方向。
-Mypy 严格检查库、测试和当前基准。`benchmarks/comparison.py` 固定使用旧发布版和独立依赖，
-只做 Ruff 检查。提交钩子从已同步的项目环境运行这两个工具。
+Ruff 和严格模式的 mypy 检查源码与测试。提交钩子使用已同步的项目环境。
+改动热路径时，请在 PR 中记录基线版本、测试负载、复测命令和结果。
 
-Ruff checks the library, tests and benchmarks for blocking async calls, polling, exception
-assertions and absolute imports. Strict mypy covers the library, tests and current benchmarks.
-The historical `benchmarks/comparison.py` uses its own pinned environment and gets Ruff checks.
-The hooks use the tools from the synced project environment.
-
-热路径改动请参考[性能基线与复测命令](https://github.com/CacaoCanary/Canary-Framework/blob/main/benchmarks/README.md)。
-For hot-path changes, include the baseline revision, workload and results in the PR.
+Ruff and strict mypy check the library and tests. The hooks use the synced project environment.
+For hot-path changes, include the baseline revision, workload, command and results in the PR.
 
 ## 可运行的文档示例 / Runnable documentation examples
 

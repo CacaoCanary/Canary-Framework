@@ -1,1 +1,1 @@
-"""Lifecycle plans, single-root scheduling, and execution-local resource management."""
+"""Single-root scheduling, hook invocation and shutdown."""

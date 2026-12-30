@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from http.cookiejar import Cookie, DefaultCookiePolicy
 from urllib.request import Request
 
@@ -13,6 +14,7 @@ import httpx
 from canary_framework.core import (
     REQUEST_ID,
     Canary,
+    CanaryLog,
     Context,
     DeclarationError,
     LifecycleError,
@@ -21,6 +23,8 @@ from canary_framework.core import (
 )
 
 __all__ = ["Client"]
+
+_log = CanaryLog(logging.getLogger("canary_framework.cloud.client"))
 
 # 出站协议只发送最多 15 位的十进制毫秒数。与接收方的约定由跨服务测试验证。
 _MAX_BUDGET_MS = 10**15 - 1
@@ -106,6 +110,13 @@ class Client(Canary):
             request.url.netloc,
         ):
             raise httpx.RequestError("cannot forward context across origins", request=request)
+        if _log.isEnabledFor(logging.DEBUG):
+            _log.debug(
+                "%s sending %s",
+                type(self).__name__,
+                request.method,
+                extra={"request_id": ctx.get(REQUEST_ID) if ctx is not None else None},
+            )
         if ctx is None:
             return
         if (

@@ -38,4 +38,4 @@ repos:
         language: system
         entry: uv run --no-sync mypy
         pass_filenames: false
-        files: ^(src/|tests/|benchmarks/|pyproject[.]toml$)
+        files: ^(src/|tests/|pyproject[.]toml$)

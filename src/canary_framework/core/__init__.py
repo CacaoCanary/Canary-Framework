@@ -1,6 +1,6 @@
 """The core: one base class, three phase decorators, and the engine that runs them.
 
-核心。声明与解释分开，依赖方向严格单向：``canary -> flow -> meta -> errors``。
+核心。声明与解释分开，依赖方向严格单向：``canary -> flow -> context -> graph -> meta -> common``。
 
 - :class:`Canary` 是单元，:func:`dep` 声明它依赖谁。
 - ``@init`` / ``@start`` / ``@stop`` 标记单元在各阶段的行为。
@@ -21,17 +21,19 @@
         ...
 """
 
-from canary_framework.core.canary import Canary, dep
-from canary_framework.core.errors import (
+from canary_framework.common import (
     CanaryError,
+    CanaryLog,
     CircularDependencyError,
     ConstructionError,
     DeclarationError,
     LifecycleError,
 )
-from canary_framework.core.flow.context import REQUEST_ID, Context, Key
-from canary_framework.core.flow.entry import Entry, Running
-from canary_framework.core.flow.scope import Scope, entry_of, scope_of
+from canary_framework.core.canary import Canary, dep
+from canary_framework.core.context.execution import Context
+from canary_framework.core.context.keys import REQUEST_ID, Key
+from canary_framework.core.graph.entry import Entry, Running
+from canary_framework.core.graph.scope import Scope, entry_of, scope_of
 from canary_framework.core.meta.introspect import deps_of
 from canary_framework.core.meta.phase import Phase, init, start, stop
 
@@ -39,6 +41,7 @@ __all__ = [
     "REQUEST_ID",
     "Canary",
     "CanaryError",
+    "CanaryLog",
     "CircularDependencyError",
     "ConstructionError",
     "Context",

@@ -7,10 +7,11 @@ from contextvars import ContextVar
 from time import perf_counter
 from weakref import ref
 
-from canary_framework.core.errors import LifecycleError
-from canary_framework.core.flow.context import check_wait
+from canary_framework.common import LifecycleError
+from canary_framework.core.context.wait import check_wait
 from canary_framework.core.flow.invoke import invoke
-from canary_framework.core.flow.scope import Scope, scope_of
+from canary_framework.core.flow.log import lifecycle
+from canary_framework.core.graph.scope import Scope, scope_of
 from canary_framework.core.meta.introspect import hook_names
 from canary_framework.core.meta.phase import Phase
 
@@ -158,3 +159,4 @@ async def _end(
                 del entries[phase]
         timing.leave_result = "cancelled" if task.cancelling() and result == "ok" else result
         timing.leave_seconds = perf_counter() - started
+        lifecycle.completed(key, phase.leave.name, timing.leave_result, timing.leave_seconds)

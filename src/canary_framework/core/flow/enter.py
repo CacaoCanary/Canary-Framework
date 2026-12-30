@@ -6,11 +6,13 @@ import asyncio
 from time import perf_counter
 from weakref import ref
 
-from canary_framework.core.errors import LifecycleError
-from canary_framework.core.flow.entry import FINISHED, Entry
+from canary_framework.common import LifecycleError
 from canary_framework.core.flow.invoke import invoke
 from canary_framework.core.flow.leave import _hook_scope, driver, shutdown
-from canary_framework.core.flow.scope import Scope, Timing
+from canary_framework.core.flow.log import lifecycle
+from canary_framework.core.graph.entry import FINISHED, Entry
+from canary_framework.core.graph.progress import Timing
+from canary_framework.core.graph.scope import Scope
 from canary_framework.core.meta.introspect import hooks_of
 from canary_framework.core.meta.phase import Phase
 
@@ -160,3 +162,5 @@ async def _step(
     finally:
         if started is not None:
             timing.enter_seconds = perf_counter() - started
+            assert timing.enter_result is not None
+            lifecycle.completed(key, phase.name, timing.enter_result, timing.enter_seconds)

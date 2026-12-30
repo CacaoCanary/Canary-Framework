@@ -9,8 +9,8 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable
 
-from canary_framework.core.flow.entry import Entry, Running
-from canary_framework.core.flow.scope import Scope
+from canary_framework.core.graph.entry import Entry, Running
+from canary_framework.core.graph.scope import Scope
 from canary_framework.core.meta.phase import Phase
 
 

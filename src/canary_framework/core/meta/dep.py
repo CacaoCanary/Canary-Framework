@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from canary_framework.core.errors import LifecycleError
+from canary_framework.common import LifecycleError
 
 #: 写在实例上的标记：该实例所在的作用域。属性名在此定义，:class:`Scope` 与
 #: :class:`Canary` 均从此处取用。

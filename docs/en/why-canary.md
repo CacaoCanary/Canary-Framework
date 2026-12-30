@@ -4,18 +4,6 @@ Canary does one thing: it wires application-lifetime objects together and runs t
 and shutdown. This page says where that fits, where it does not, and how it compares with other
 Python libraries.
 
-Every row in the comparison below is measured, not recalled:
-[`benchmarks/comparison.py`](https://github.com/CacaoCanary/Canary-Framework/blob/main/benchmarks/comparison.py)
-builds the same small graph with each library and prints the results. Run it yourself:
-
-```bash
-uv run --python 3.13 benchmarks/comparison.py
-```
-
-Measured on 2026-10-13 with Python 3.13; library versions are pinned in the script's header.
-On Python 3.12 dependency-injector installs one third-party package more (`typing-extensions`);
-nothing else differs.
-
 ## Where Canary fits
 
 - **Async services, daemons and workers** whose long-lived objects hold resources — connection
@@ -51,7 +39,9 @@ nothing else differs.
 The scenario: `Config`, two independent resources `Database` and `Cache` that each take 0.1 s to
 acquire, and a `Service` that needs both.
 
-This table records the 1.2.0 comparison. The current core supports [execution contexts](context.md).
+The table reports measurements from 2026-10-13 with Canary 1.2.0 and Python 3.13.
+The [original comparison script](https://github.com/CacaoCanary/Canary-Framework/blob/a2f27346b585ec1c47963654e108552d1fbaee93/benchmarks/comparison.py) records the library versions and methodology.
+The current core supports [execution contexts](context.md).
 
 | | Canary 1.2.0 | dishka 1.10.1 | dependency-injector 4.49.1 | injector 0.24.0 | FastAPI `Depends` 0.141.1 |
 |---|---|---|---|---|---|

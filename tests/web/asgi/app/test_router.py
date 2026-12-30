@@ -10,8 +10,8 @@ import pytest
 from canary_framework import DeclarationError, dep
 from canary_framework.test import running
 from canary_framework.web.asgi.app import App, Router, get, post
-from canary_framework.web.asgi.app.router import Table, parse
-from canary_framework.web.asgi.app.routes import ROUTES, Route, marked
+from canary_framework.web.asgi.app.routing.routes import ROUTES, Route, marked
+from canary_framework.web.asgi.app.routing.table import Table, parse
 
 pytestmark = pytest.mark.unit
 
@@ -124,7 +124,7 @@ def test_backtracking_discards_captures_from_abandoned_branches() -> None:
 async def test_shared_empty_router_subgraphs_are_scanned_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from canary_framework.web.asgi.app import router
+    from canary_framework.web.asgi.app.routing import router
 
     scans = 0
     original = marked

@@ -221,7 +221,7 @@ async def test_form_errors(media: str, data: bytes, status: int) -> None:
 
 
 async def test_implicit_and_explicit_form_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("canary_framework.web.asgi.app.http._FORM_LIMIT", 2)
+    monkeypatch.setattr("canary_framework.web.asgi.app.http.request._FORM_LIMIT", 2)
     with pytest.raises(HTTPError) as error:
         await incoming(b"a=1").form()
     assert error.value.status == 413
@@ -236,7 +236,7 @@ async def test_incomplete_form_closes_its_file(monkeypatch: pytest.MonkeyPatch) 
             super().__init__(filename, content_type)
             files.append(self)
 
-    monkeypatch.setattr("canary_framework.web.asgi.app.forms.UploadFile", Tracked)
+    monkeypatch.setattr("canary_framework.web.asgi.app.http.forms.UploadFile", Tracked)
     with pytest.raises(HTTPError) as error:
         await incoming(FILE + b"partial", media=MULTIPART).form()
     assert error.value.status == 400
@@ -430,7 +430,7 @@ async def test_cancelled_parser_waits_for_the_file_writer(monkeypatch: pytest.Mo
             assert not self.closed
             super()._write(chunk)
 
-    monkeypatch.setattr("canary_framework.web.asgi.app.forms.UploadFile", Paused)
+    monkeypatch.setattr("canary_framework.web.asgi.app.http.forms.UploadFile", Paused)
     request = incoming(FILE + b"data\r\n" + END, media=MULTIPART)
     parsing = asyncio.create_task(request.form())
     try:

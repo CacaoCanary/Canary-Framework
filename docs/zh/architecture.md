@@ -18,20 +18,26 @@ lab: architecture
     `dep(Config)` 将依赖放在类上。`async with Service()` 依次调用 `init()`、`start()`，
     正常退出或业务代码抛错时调用 `stop()`。宿主只需要知道这些公开动作。
 
-??? abstract "flow　执行与回收"
-    `Scope` 持有实例和整张图的执行进度。`graph` 编译计划，调度器按阶段和单元的依赖关系推进与回收。
+??? abstract "flow　调度与回收"
+    调度器按编译好的阶段链推进，每个单元等待自己的依赖就绪。停机时按相反顺序等待使用者退出。
+
+??? abstract "context　一次执行"
+    `Context` 登记对入口单元的借用，保存本次执行的值与截止时间，并在退出时逆序归还资源。
+
+??? abstract "graph　依赖图与实例"
+    `Plan` 记录依赖边和阶段顺序。`Scope` 只属于一个根，持有实例、执行进度与各阶段的 `Entry`。
 
 ??? abstract "meta　声明与解析"
     `@start` 给方法留下标记，`dep()` 返回持有类型的描述符。内核按类的继承顺序收集声明。
     所以覆盖同名属性就能替换声明，无需额外的注册表。
 
-??? abstract "errors　错误契约"
-    声明有误、依赖成环、阶段顺序错误分别给出不同的异常。任何层都能报告问题，
-    调用方可以按异常类型决定修正配置还是停止启动。
+??? abstract "common　错误与日志"
+    `CanaryError` 让调用方按异常类型处理失败。`CanaryLog` 将日志交给宿主配置的 Python 日志器。
+    两者都只依赖标准库。
 
 </div>
 
-`canary → flow → meta → errors` 表示分层约束，允许跨层向下引用。
+`canary → flow → context → graph → meta → common` 表示分层约束，允许跨层向下引用。
 `tests/test_layering.py` 解析模块的 import，反向引用会让测试失败。
 因此核心无须认识 HTTP，扩展可以使用同一套生命周期规则。
 
@@ -121,14 +127,15 @@ lab: architecture
 
 | 模块 | 内容 |
 |---|---|
-| `core/errors.py` | 五个异常，全部继承 `CanaryError` |
+| `common/error.py` | 五个异常，全部继承 `CanaryError` |
+| `common/log.py` | 可继承的标准库日志适配器 [CanaryLog](logging.md) |
 | `core/meta/phase.py` | `Phase` 与 `init` / `start` / `stop` |
 | `core/meta/dep.py` | `Dep` 描述符 |
 | `core/meta/introspect.py` | 一次 MRO 遍历读出依赖与钩子，按类缓存 |
-| `core/flow/context.py` | 单次执行的登记、绑定、子执行与资源回收 |
-| `core/flow/entry.py` | 持续工作的声明、本地执行结果与任务回收 |
-| `core/flow/scope.py` | 实例身份、执行进度、借用与观测数据 |
-| `core/flow/graph.py` | 编译依赖图及阶段链，检查声明冲突 |
+| `core/context/execution.py` | 单次执行的登记、绑定、子执行与资源回收 |
+| `core/graph/entry.py` | 持续工作的声明、本地执行结果与任务回收 |
+| `core/graph/scope.py` | 实例身份、执行进度、借用与观测数据 |
+| `core/graph/plan.py` | 编译依赖图及阶段链，检查声明冲突 |
 | `core/flow/invoke.py` | 调用钩子，接管持续任务 |
 | `core/flow/enter.py` | 逐层推进到初始化屏障或就绪目标 |
 | `core/flow/leave.py` | 封闭准入，按阶段逆序回收 |
@@ -147,6 +154,11 @@ lab: architecture
 | `web/asgi/` | 协议层的 `Application`、`connection_context` 和 `dispatch` | `core` | 无 |
 | `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web`、`web.asgi` | pydantic、python-multipart |
 | `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, h11, wsproto |
+
+`web/asgi/app/` 内部按职责分组。`http/` 负责请求、响应、表单和连接，
+`injection/` 把签名编译成参数绑定计划，`routing/` 负责路由表、中间件和分发。
+`metrics/` 让访问日志与 `Monitor` 共用一次请求的收发记录，`openapi/` 从接口表生成契约。
+应用代码统一从 `canary_framework.web.asgi.app` 导入。
 
 Web 和 Cloud 只通过核心的 `Context`、`REQUEST_ID` 和剩余预算共享执行信息。
 `Monitor` 在入站时绑定标识，`Client` 在出站时按需读取。后台任务可以自行绑定同一个键。

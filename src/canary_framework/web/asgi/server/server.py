@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import socket
 from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping
@@ -18,6 +19,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from canary_framework.core import (
     Canary,
+    CanaryLog,
     LifecycleError,
     Phase,
     Running,
@@ -29,6 +31,8 @@ from canary_framework.core import (
 )
 from canary_framework.web.asgi import Application, connection_context, dispatch
 from canary_framework.web.asgi.server.http import BufferedH11
+
+_log = CanaryLog(logging.getLogger("canary_framework.web.server"))
 
 #: 不能当作类参数传给 uvicorn 的选项：它们在这里另有归属。
 _OWNED = frozenset({"app", "host", "port", "uds", "fd", "reload", "workers"})
@@ -201,6 +205,7 @@ class Server(Canary):
             serving.result()
             raise RuntimeError(f"{type(self).__name__}: the server exited while starting")
 
+        _log.info("%s listening on %s:%d", type(self).__name__, self.host, self.port)
         return Running(serving)
 
     @stop

@@ -97,8 +97,7 @@ table, from which writing one takes a few dozen lines; see
 - Two new sections in [Patterns](patterns.md):
   [Several instances of one kind](patterns.md#several-instances-of-one-kind) and
   [Shutting down in two steps](patterns.md#two-step-shutdown).
-- `benchmarks/web.py` load-tests the same endpoints written as application units and as
-  FastAPI, scenario by scenario.
+- The [1.2 load test](https://github.com/CacaoCanary/Canary-Framework/blob/v1.2.0/benchmarks/web.py) compared the same endpoints implemented with application units and FastAPI.
 - Development: the `dev` extra now pulls in the extensions' dependencies, and a new `test`
   extra holds only what the core's tests need; CI also runs the core's tests in an
   environment without those dependencies.

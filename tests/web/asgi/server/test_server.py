@@ -66,9 +66,11 @@ def _url(server: Server, path: str = "/") -> str:
     return f"http://{server.host}:{server.port}{path}"
 
 
-async def test_it_serves_any_asgi_app_over_a_real_socket() -> None:
+async def test_it_serves_any_asgi_app_over_a_real_socket(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO", logger="canary_framework.web.server")
     async with running(Hello) as server, httpx.AsyncClient() as client:
         assert server.port != 0
+        assert f"Hello listening on {server.host}:{server.port}" in caplog.text
         assert (await client.get(_url(server, "/there"))).text == "hello /there"
 
 

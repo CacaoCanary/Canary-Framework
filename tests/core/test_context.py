@@ -19,7 +19,7 @@ from canary_framework import (
     start,
     stop,
 )
-from canary_framework.core.flow.scope import Users
+from canary_framework.core.graph.progress import Users
 from canary_framework.test import running, unit
 
 pytestmark = pytest.mark.integration

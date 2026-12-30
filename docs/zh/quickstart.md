@@ -14,7 +14,7 @@ pip install canary-framework
 默认安装等同于 `[core]`，只用标准库。`running()` 和 `unit()` 等[测试辅助](extensions/test.md)也随核心提供。
 
 ??? info "怎么选其他安装项？"
-    从 2.0 源码运行示例时，在仓库根目录执行 `pip install .`。需要扩展时保留方括号，例如 `pip install ".[web,cloud]"`。
+    从源码运行示例时，在仓库根目录执行 `pip install .`。需要扩展时保留方括号，例如 `pip install ".[web,cloud]"`。
 
     | 安装项 | 适合的任务 |
     | --- | --- |
@@ -145,6 +145,67 @@ async def main():
 | 配置该何时读取？ | `@init` | 每个新根会重新初始化其依赖。 |
 | 每次运行都要重新拿到资源吗？ | `@start` | 连接随停机关闭，下次需要重建。 |
 | 启动只完成了一半怎么办？ | `@stop` | 只释放真正拿到的资源，清空句柄。 |
+
+## 项目长大后，文件放在哪里？ {#layout}
+
+上面的三个单元放在一个 `main.py` 就够了。等到 Web 接口、业务逻辑和下游调用需要分开测试时，
+再按变更原因拆开。以一个向支付服务发起请求的订单应用为例，安装 `canary-framework[web,cloud]`。
+
+```text
+pyproject.toml
+orders/
+├── __init__.py
+├── __main__.py
+├── app.py
+├── config.py
+├── api/
+│   ├── __init__.py
+│   └── orders.py
+├── services/
+│   ├── __init__.py
+│   └── checkout.py
+└── client/
+    ├── __init__.py
+    └── billing.py
+tests/
+├── test_checkout.py
+└── test_orders.py
+```
+
+沿着一笔订单读这些文件。
+
+1. `app.py` 组合 `Gateway(Server) → OrdersApp(App) → OrdersApi(Router)`，用 `dep()` 逐层声明。
+   `config.py` 放配置单元，需要它的组件直接依赖它。
+2. `api/orders.py` 里的 `OrdersApi` 校验输入，用 `checkout = dep(Checkout)` 取得业务单元。
+   路径、请求头、HTTP 错误留在这里。
+3. `services/checkout.py` 决定何时扣款，声明 `billing = dep(Billing)`。把 `Billing(Client)`
+   和支付服务的 URL、认证放在 `client/billing.py`。测试扣款规则时可以[替换它](patterns.md#test-doubles)，无需监听端口。
+
+入口负责配置[日志](logging.md)、启动根并等待服务器结束。下面是 `Gateway` 已经组装好时的入口，
+在包含 `pyproject.toml` 的目录运行 `python -m orders`。
+
+```python title="orders/__main__.py"
+import asyncio
+import logging
+
+from canary_framework import entry_of
+from orders.app import Gateway
+
+
+async def main():
+    logging.basicConfig()
+    logging.getLogger("canary_framework").setLevel(logging.INFO)
+    async with Gateway() as server:
+        await entry_of(server).wait()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Canary 只沿 `dep()` 解析依赖，不扫描目录。没有下游调用就省掉 `client/`。
+如果由外部 ASGI 服务器驱动，在 `app.py` 暴露 `app = OrdersApp()`，由它的
+[lifespan](extensions/app.md) 启停应用，省掉 `Gateway` 和上面的入口。
 
 ## 接入宿主
 
