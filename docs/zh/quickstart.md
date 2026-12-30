@@ -9,22 +9,30 @@
 pip install canary-framework
 ```
 
+升级已有项目时，先看 [1.x → 2.0 迁移清单](whats-new.md)。已经停止的实例不能再次启动。
+
 默认安装等同于 `[core]`，只用标准库。`running()` 和 `unit()` 等[测试辅助](extensions/test.md)也随核心提供。
 
 ??? info "怎么选其他安装项？"
+    从 2.0 源码运行示例时，在仓库根目录执行 `pip install .`。需要扩展时保留方括号，例如 `pip install ".[web,cloud]"`。
+
     | 安装项 | 适合的任务 |
     | --- | --- |
     | `[config]` | 从环境变量和配置文件读取[设置](extensions/config.md)。 |
     | `[app]` | 编写 [ASGI 应用](extensions/app.md)，包含表单上传和 OpenAPI。 |
     | `[server]` | 用 [Server](extensions/server.md) 运行已有 ASGI 应用。 |
-    | `[web]` | 使用 `app`、`server` 和 [HTTP 客户端](extensions/client.md)。 |
-    | `[all]` | 安装全部运行时功能，即 `web` 加 `config`。 |
+    | `[web]` | 同时安装 `app` 和 `server`，提供入站服务。 |
+    | `[cloud]` | 使用[出站 HTTP 客户端](extensions/client.md)，无需 ASGI。 |
+    | `[all]` | 安装全部运行时功能，包括 `web`、`cloud` 和 `config`。 |
     | `[docs]` | 在本地构建文档。 |
     | `[test]` | 运行核心测试。 |
     | `[dev]` | 使用 `all`、`test` 与开发工具。文档工具单独选择。 |
 
+    这些安装项可以组合。用 Canary 启动服务器并调用下游时选择 `[web,cloud]`。
+    只需 ASGI 应用和客户端时，选择 `[app,cloud]` 即可。参见[网关示例](extensions/client.md#gateway)。
+
     ```bash
-    pip install "canary-framework[web]"
+    pip install "canary-framework[web,cloud]"
     pip install "canary-framework[dev,docs]"
     ```
 

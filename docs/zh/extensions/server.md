@@ -13,7 +13,7 @@ pip install "canary-framework[server]"
 
 ## 端口什么时候可用？ {#port}
 
-先用 `pip install "canary-framework[web]"` 安装应用、服务器和测试客户端。
+先用 `pip install "canary-framework[web]" httpx` 安装应用、服务器和示例所用的测试客户端。
 这里仅监听本机回环地址，`port = 0` 让操作系统选择空闲端口。程序发出一次真实的 HTTP 请求后自动退出。
 
 <!-- verify -->

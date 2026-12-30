@@ -1,16 +1,52 @@
+---
+lab: client
+---
+
 # HTTP client
 
-An order service can reuse one pool for every user lookup. Each lookup needs its own
-request ID, tenant data and time budget. Model the upstream as a `Client` subclass and
-declare it with `dep()` to get lifecycle ordering and test substitution.
+An order service looks up two users. Both calls can share a pool. Should the second
+call also carry the first request ID?
 
-Install `pip install "canary-framework[web]"`. For outbound HTTP alone you can also install
-`canary-framework` and `httpx>=0.28` together. The client works independently of ASGI.
+Cloud's `Client` unit owns a native `httpx.AsyncClient`. Declare it with `dep()` and
+Canary starts and stops it with the root of your application or worker. Each call
+gets its request ID and time budget from the current [`Context`](../context.md). Only the first lookup below binds an ID.
 
-## Follow one call
+<!-- canary-calls -->
 
-HTTPX's in-memory transport stands in for the user service. It prints the incoming ID and
-checks the time budget. The second lookup uses the same pool in a new execution. Watch its ID.
+## Choose an extra {#install}
+
+A worker making outbound requests only needs `[cloud]`. Add the ASGI app to receive requests.
+Include the server if Canary should also listen on a port.
+
+=== "Worker"
+
+    ```bash
+    pip install "canary-framework[cloud]"
+    ```
+
+=== "ASGI gateway"
+
+    ```bash
+    pip install "canary-framework[app,cloud]"
+    ```
+
+=== "With server"
+
+    ```bash
+    pip install "canary-framework[web,cloud]"
+    ```
+
+Cloud depends only on the core and HTTPX. The [gateway example](#gateway) uses `[app,cloud]`.
+Cloud and Web are independent [provisional extensions](../versioning.md#extensions).
+
+??? info "Run the examples from a 2.0 checkout"
+    From the repository root, run `pip install ".[cloud]"` for the worker or `pip install ".[app,cloud]"` for both examples.
+
+## Follow two lookups {#calls}
+
+Save this as `users.py`. HTTPX's `MockTransport` replaces the network. The peer prints
+the path, the received request ID and whether the remaining budget is within five seconds.
+Each lookup enters its own `Context`. Only the first one binds `REQUEST_ID`.
 
 <!-- verify -->
 ```python title="users.py"
@@ -18,13 +54,12 @@ import asyncio
 
 import httpx
 
-from canary_framework import Canary, Context, dep
-from canary_framework.web import BUDGET_HEADER, REQUEST_ID
-from canary_framework.web.client import Client
+from canary_framework import REQUEST_ID, Canary, Context, dep
+from canary_framework.cloud.client import Client
 
 
 async def peer(request: httpx.Request) -> httpx.Response:
-    left = int(request.headers[BUDGET_HEADER])
+    left = int(request.headers["X-Canary-Budget-Ms"])
     print(request.url.path, request.headers.get("X-Request-ID"), 0 < left <= 5000)
     return httpx.Response(200, json={"name": "Ada"})
 
@@ -51,14 +86,14 @@ class Orders(Canary):
 
 async def main():
     async with Orders() as orders:
-        pool = orders.users.http
+        client = orders.users.http
         async with Context(orders, budget=5) as job:
             job.bind(REQUEST_ID, "order-42")
             print(await orders.users.name(7))
         async with Context(orders, budget=5):
             print(await orders.users.name(8))
-        print("same pool", pool is orders.users.http)
-    print("closed", pool.is_closed)
+        print("same client", client is orders.users.http)
+    print("closed", client.is_closed)
 
 
 asyncio.run(main())
@@ -69,9 +104,13 @@ asyncio.run(main())
 Ada
 /users/8 None True
 Ada
-same pool True
+same client True
 closed True
 ```
+
+The second call prints `None` because the first binding has gone out of scope.
+`same client True` shows both calls borrowed the same client. `closed True` shows the
+root released it. The mock opens no TCP connections, so it cannot demonstrate socket reuse.
 
 To reach a real peer, remove the `build()` override and use the service's actual `base_url`.
 Business methods interpret status codes and payloads. HTTPX responses and exceptions retain
@@ -110,6 +149,81 @@ empty or malformed values leave the local policy in force. Very large outbound v
 capped at the largest 15-digit millisecond count. The shorter of the two limits wins.
 Allow for network transit time by enforcing the total wait in the caller.
 
+## Which headers reach the next service? {#gateway}
+
+Run `pip install "canary-framework[app,cloud]"` and save this as `gateway.py`.
+`ASGITransport` sends a request to the gateway. `MockTransport` lets you inspect what
+the user service receives. Neither end opens a port.
+
+<!-- verify -->
+```python title="gateway.py"
+import asyncio
+
+import httpx
+
+from canary_framework import dep, init
+from canary_framework.cloud.client import Client
+from canary_framework.web.asgi.app import App, Monitor, get
+
+
+async def peer(request: httpx.Request) -> httpx.Response:
+    print("id", request.headers.get("X-Request-ID"))
+    print("budget", "X-Canary-Budget-Ms" in request.headers)
+    print("auth", "Authorization" in request.headers)
+    return httpx.Response(200, json={"name": "Ada"})
+
+
+class Users(Client):
+    base_url = "https://users.example"
+    forward_request_id = True
+
+    def build(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.base_url, transport=httpx.MockTransport(peer)
+        )
+
+
+class Gateway(App):
+    monitor = dep(Monitor)
+    users = dep(Users)
+    budget = 5.0
+
+    @init
+    def instrument(self):
+        self.app = self.monitor.wrap(self.app)
+
+    @get("/profile")
+    async def profile(self) -> dict[str, str]:
+        response = await self.users.http.get("/me")
+        response.raise_for_status()
+        return response.json()
+
+
+async def main():
+    async with Gateway() as app, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as browser:
+        headers = {"X-Request-ID": "order-42", "Authorization": "Bearer demo"}
+        response = await browser.get("/profile", headers=headers)
+        response.raise_for_status()
+        print(response.json()["name"])
+
+
+asyncio.run(main())
+```
+
+```text title="python gateway.py"
+id order-42
+budget False
+auth False
+Ada
+```
+
+[Monitor](observability.md) binds the incoming ID to `REQUEST_ID` and `Users` opts in to
+forwarding it. The gateway's five-second budget still limits local network operations.
+The peer receives neither a budget header nor user credentials. Set `forward_budget = True`
+on `Users` and run it again. Only `budget` changes to `True`.
+
 ## Network timeouts and execution budgets
 
 Even with header forwarding off, the client checks the current [budget](../context.md)
@@ -125,6 +239,15 @@ ends before the response is sent. Give the upstream response to the longer-lived
 `request` execution using `request.enter()`.
 
 ```python
+from canary_framework import dep
+from canary_framework.cloud.client import Client
+from canary_framework.web.asgi.app import App, Request, Response, get
+
+
+class FileClient(Client):
+    base_url = "https://files.example"
+
+
 class Download(App):
     files = dep(FileClient)
 

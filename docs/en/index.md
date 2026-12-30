@@ -8,7 +8,7 @@ hide: [navigation, toc, footer]
 ## Who closes the connection?
 
 `Service` declares one dependency, `Database`. Install the core package and save the example as
-`hello.py`. Once it runs, try adding `raise ValueError("bad query")` after `print("query")`.
+`hello.py`. Once it runs, try adding `raise ValueError("bad query")` after `service.db.query()`.
 Will you still see `close`?
 
 <!-- verify -->
@@ -23,6 +23,9 @@ class Database(Canary):
     def connect(self):
         print("open")
 
+    def query(self):
+        print("query")
+
     @stop
     def close(self):
         print("close")
@@ -33,8 +36,8 @@ class Service(Canary):
 
 
 async def main():
-    async with Service():
-        print("query")
+    async with Service() as service:
+        service.db.query()
 
 
 asyncio.run(main())
@@ -59,6 +62,8 @@ close
 | Question | Where to start |
 | --- | --- |
 | Where does a database connection belong? | Run a SQLite query in [Quick Start](quickstart.md). |
+| What determines startup and shutdown order? | [Architecture](architecture.md) explains which units can run in parallel and which must wait. |
+| Does a gateway forward credentials? | Run the [Web and Cloud gateway](extensions/client.md#gateway) and inspect the headers the peer receives. |
 | How can I replace an external service in tests? | [Patterns](patterns.md) covers test doubles and multiple instances. |
 | Can workers finish their jobs before shutdown? | [Two-step shutdown](patterns.md#two-step-shutdown) uses a custom phase to drain work. |
 | Will this work with my current framework? | [Why Canary](why-canary.md) discusses fit and integration costs. |

@@ -9,12 +9,15 @@ lab: request
 
 ```bash
 pip install "canary-framework[app]"        # 只要应用
-pip install "canary-framework[web]"        # 应用、服务器单元和 HTTP 客户端
+pip install "canary-framework[web]"        # 应用和服务器单元
 ```
 
 连接池、客户端等长寿命单元用 `dep()` 声明。每个请求及 WebSocket 连接独有的资源用
 [`Inject`](injection.md) 获取。`[app]` 包含[文件上传](http.md)、[中间件与拦截器](middleware.md)、
 [OpenAPI](openapi.md) 和[可观测性](observability.md)。
+
+如果处理请求时还要访问其他服务，用 `dep()` 声明 [Cloud 客户端](client.md#gateway)。
+应用负责接收请求，客户端负责发起调用。两者共用本次执行的 `Context`，各自管理自己的资源。
 
 ## 一个请求会经过哪些检查？ {#trace}
 

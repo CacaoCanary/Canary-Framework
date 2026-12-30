@@ -1,0 +1,17 @@
+<fieldset class="cf-calls">
+  <legend>{{ '选择一次查询，查看下游收到的标识' if zh else 'Select a lookup to see the ID received by the peer' }}</legend>
+  <div class="cf-lookups">
+    {% for user in [7, 8] %}
+      <label>
+        <input type="radio" name="lookup" value="{{ user }}" {% if loop.first %}checked{% endif %}>
+        <span><small aria-hidden="true">0{{ loop.index }}</small>/users/{{ user }}</span>
+      </label>
+    {% endfor %}
+  </div>
+  <svg viewBox="0 0 100 84" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 20H27C50 20 49 42 72 42H100"/><path d="M0 64H27C50 64 49 42 72 42H100"/>
+  </svg>
+  <div class="cf-pool"><b>Users</b>{{ '同一客户端' if zh else 'Same client' }}</div>
+  <span class="cf-hop" aria-hidden="true"></span>
+  <output>X-Request-ID<b>order-42</b><b>{{ '未发送' if zh else 'Not sent' }}</b></output>
+</fieldset>

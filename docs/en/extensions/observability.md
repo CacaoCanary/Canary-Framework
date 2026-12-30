@@ -152,6 +152,7 @@ cannot pile up behind a stuck check. Shutdown waits for the actual thread to ret
 ## Request IDs and completion events
 
 `canary_framework.web` and `canary_framework.web.asgi.app` export the same `request_id()`.
+It reads the current binding of the core `REQUEST_ID` key.
 The [HTTP client](client.md) can opt into forwarding this ID per service.
 
 HTTP requests and WebSocket connections have a correlation ID available through `request_id()`

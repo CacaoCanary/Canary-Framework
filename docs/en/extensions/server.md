@@ -15,7 +15,7 @@ pip install "canary-framework[server]"
 
 ## When is the port available? {#port}
 
-Install the app, server and client with `pip install "canary-framework[web]"`.
+Install the app, server and example test client with `pip install "canary-framework[web]" httpx`.
 The server binds to loopback and lets the OS choose an available port with `port = 0`.
 The program sends one HTTP request over a real socket and shuts down.
 

@@ -10,12 +10,16 @@ application side of the ASGI protocol and uses Pydantic and python-multipart.
 
 ```bash
 pip install "canary-framework[app]"        # the application only
-pip install "canary-framework[web]"        # application, server and HTTP client
+pip install "canary-framework[web]"        # application and server
 ```
 
 Use `dep()` for application units and [`Inject`](injection.md) for resources owned by one request
 or WebSocket connection. The `[app]` extra includes [file uploads](http.md),
 [middleware and guards](middleware.md), [OpenAPI](openapi.md) and [observability](observability.md).
+
+To call another service from a handler, declare a [Cloud client](client.md#gateway)
+with `dep()`. The app receives requests and the client sends them. Both use the current
+`Context` and manage their own resources.
 
 ## Which check runs first? {#trace}
 

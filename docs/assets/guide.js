@@ -50,72 +50,70 @@
     addJump(result, source, t("返回代码 ↑", "Code ↑"));
   });
 
-  // 只在首页增强大面板。像素到圆角矩形边缘的法向量分别存在红、绿通道。
-  // 参考 https://kube.io/blog/liquid-glass-css-svg/ 的玻璃边缘折射原理。
-  const scene = document.querySelector(".cf-scene");
-  if (scene) {
-    const graph = scene.querySelector("[data-graph]");
-    const field = scene.querySelector("#cf-optics feImage");
-    const refraction = matchMedia("(min-width: 52em) and (forced-colors: none) and (prefers-reduced-transparency: no-preference)");
+  // 圆角顶栏的折射只在边缘发生。尺寸或系统偏好变化时才生成位移图。
+  const pane = document.querySelector(".md-header__inner");
+  const field = document.querySelector("#cf-optics feImage");
+  const refraction = matchMedia("(min-width: 52em) and (forced-colors: none) and (prefers-reduced-transparency: no-preference)");
+  if (pane && field && "ResizeObserver" in window && CSS.supports("backdrop-filter", "url(#cf-optics)")) {
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
     function drawLens() {
-      if (!refraction.matches || !context || !graph.offsetWidth || !graph.offsetHeight) {
-        graph.style.removeProperty("backdrop-filter");
+      if (!refraction.matches || !context || !pane.offsetWidth || !pane.offsetHeight) {
+        pane.classList.remove("cf-lens");
         return;
       }
-      // 半分辨率足以表现细窄的弧面。只在面板尺寸变化时重绘。
-      const width = canvas.width = Math.round(graph.offsetWidth / 2);
-      const height = canvas.height = Math.round(graph.offsetHeight / 2);
-      const radius = parseFloat(getComputedStyle(graph).borderRadius) / 2;
-      const bezel = Math.min(radius, 9);
-      context.fillStyle = "rgb(128 128 128)";
-      context.fillRect(0, 0, width, height);
-      const pixels = context.getImageData(0, 0, width, height);
+      const width = canvas.width = pane.offsetWidth;
+      const height = canvas.height = pane.offsetHeight;
+      const radius = height / 2;
+      const pixels = context.createImageData(width, height);
+      // 红、绿通道以 128 为中点，分别记录法线在横纵方向的位移。
       for (let y = 0; y < height; y++) {
+        const dy = y + .5 - radius;
         for (let x = 0; x < width; x++) {
-          const dx = x - Math.min(width - radius, Math.max(radius, x));
-          const dy = y - Math.min(height - radius, Math.max(radius, y));
-          if (!dx && !dy) continue;
-          const length = Math.hypot(dx, dy);
-          const depth = (radius - length) / bezel;
-          if (depth >= 1 || depth < 0) continue;
-          const shift = 126 * (1 - Math.sqrt(depth)) / length;
-          const index = 4 * (y * width + x);
-          pixels.data[index] = 128 - shift * dx;
-          pixels.data[index + 1] = 128 - shift * dy;
+          const dx = x + .5 - Math.min(width - radius, Math.max(radius, x + .5));
+          const distance = Math.hypot(dx, dy);
+          const depth = Math.min(1, Math.max(0, (radius - distance) / 10));
+          const angle = Math.acos(depth);
+          const bend = Math.tan(angle - Math.asin(Math.sin(angle) / 1.48));
+          const shift = 98 * (1 - depth) * bend / Math.max(distance, .1);
+          const i = (y * width + x) * 4;
+          pixels.data[i] = 128 - dx * shift;
+          pixels.data[i + 1] = 128 - dy * shift;
+          pixels.data[i + 3] = 255;
         }
       }
       context.putImageData(pixels, 0, 0);
       field.setAttribute("href", canvas.toDataURL());
-      graph.style.backdropFilter = "blur(10px) saturate(120%) url(#cf-optics)";
+      pane.classList.add("cf-lens");
     }
-    if ("ResizeObserver" in window && CSS.supports("backdrop-filter", "url(#cf-optics)")) {
-      const observer = new ResizeObserver(drawLens);
-      observer.observe(graph);
-      refraction.addEventListener("change", drawLens);
-    }
+    new ResizeObserver(drawLens).observe(pane);
+    refraction.addEventListener("change", drawLens);
+  }
 
-    // 高光只跟随精细指针，静止时不触发绘制。
+  const art = document.querySelector(".cf-art");
+  if (art) {
     const motion = matchMedia("(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)");
-    scene.querySelectorAll(".cf-glass").forEach(surface => {
-      let frame;
-      surface.addEventListener("pointermove", event => {
-        if (!motion.matches || frame) return;
-        frame = requestAnimationFrame(() => {
-          frame = null;
-          const rect = surface.getBoundingClientRect();
-          surface.style.setProperty("--shine-x", (event.clientX - rect.left) + "px");
-          surface.style.setProperty("--shine-y", (event.clientY - rect.top) + "px");
-        });
-      });
-      surface.addEventListener("pointerleave", () => {
-        cancelAnimationFrame(frame);
+    let frame;
+    function reset() {
+      cancelAnimationFrame(frame);
+      frame = null;
+      for (const key of ["--pan", "--tilt", "--turn"]) art.style.removeProperty(key);
+    }
+    const hero = art.parentElement;
+    hero.addEventListener("pointermove", event => {
+      if (!motion.matches || frame) return;
+      frame = requestAnimationFrame(() => {
         frame = null;
-        surface.style.removeProperty("--shine-x");
-        surface.style.removeProperty("--shine-y");
+        const rect = hero.getBoundingClientRect();
+        const x = (event.clientX - rect.left) / rect.width - .5;
+        const y = (event.clientY - rect.top) / rect.height - .5;
+        art.style.setProperty("--pan", x * 21 + "px");
+        art.style.setProperty("--tilt", y * 17 + "px");
+        art.style.setProperty("--turn", x * 5 + "deg");
       });
-    });
+    }, { passive: true });
+    hero.addEventListener("pointerleave", reset);
+    motion.addEventListener("change", reset);
   }
 
   // 四列对应图中的 Config、Database、Cache、Service。图只演示一种合法的调度顺序。

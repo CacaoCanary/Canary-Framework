@@ -21,8 +21,8 @@ This project follows Keep a Changelog and Semantic Versioning.
   注入提供者的 `return` 只传值。需要回收时使用单次 `yield` 或显式 `ctx.enter`。
 - `call_next` is valid only in its middleware task until the layer exits. Compiled `Endpoint` and `Param` fields are frozen.
   `call_next` 只在当前中间件任务和调用期间有效。编译后的 `Endpoint` 和 `Param` 字段只读。
-- This transition skips the advance warning release. See the [migration guide](docs/en/whats-new.md).
-  本次兼容性例外不设提前告警版本，详见 [1.x → 2.0 迁移指南](docs/zh/whats-new.md)。
+- This transition skips the advance warning release. See the [migration guide](https://cacaocanary.github.io/Canary-Framework/whats-new/).
+  本次兼容性例外不设提前告警版本，详见 [1.x → 2.0 迁移指南](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)。
 
 ### Fixed
 
@@ -43,10 +43,10 @@ This project follows Keep a Changelog and Semantic Versioning.
 - Execution budgets give `Context` an inherited deadline without scheduling cancellation.
   核心支持执行预算，子执行只能收紧父截止时间，到期不会自动取消任务。
 
-- `web.client.Client` manages an HTTPX pool, isolates cookies and supports opt-in request ID
-  and remaining budget propagation. `App` can cap incoming budgets.
-  新增 HTTPX 客户端单元，管理连接池、隔离 Cookie，支持按服务传播请求标识与剩余预算。
-  `App` 可以设置本地预算上限。
+- `cloud.client.Client` manages an HTTPX pool, isolates cookies and supports opt-in request ID
+  and remaining budget propagation. Web and Cloud share the core `REQUEST_ID` key.
+  `cloud.client.Client` 管理 HTTPX 连接池，隔离 Cookie，按服务选择是否传播请求标识与剩余预算。
+  Web 和 Cloud 共用核心的 `REQUEST_ID` 键。
 
 - `Context` and `Key` give one execution its own bindings and borrowed resources. Shutdown
   waits for active executions to return their resources before stopping the unit.
@@ -76,17 +76,18 @@ This project follows Keep a Changelog and Semantic Versioning.
   无参数且无中间件的异步接口可按需创建请求对象。默认 h11 路径合并短写入、复用每条连接的
   空闲计时器。显式选择的 HTTP 协议实现保持原样。
 
-- The `web` extra includes HTTPX. The `server` extra directly requires h11 0.16 or later.
-  The standalone `app` and default installs keep their existing dependencies.
-  `web` 安装项新增 HTTPX，`server` 直接声明 h11 0.16 及以上版本。`app` 和默认安装的依赖保持不变。
+- Install `[cloud]` for HTTPX and `[web]` for the ASGI app and server. Use `[web,cloud]` for both.
+  `[all]` includes Cloud. The `server` extra directly requires h11 0.16 or later.
+  `[cloud]` 单独安装 HTTPX，`[web]` 安装 ASGI 应用和服务器。两者可组合为 `[web,cloud]`。
+  `[all]` 包含 Cloud。`server` 直接声明 h11 0.16 及以上版本。
 
 - HTTP and WebSocket handlers, providers and monitoring now share the core execution
   model. The lifecycle snapshot reports active contexts and draining units.
   HTTP、WebSocket、请求注入与监控共用内核的执行上下文。生命周期快照展示在途执行数和停机等待状态。
 
-- The bilingual guides now include interactive lifecycle, startup timing and HTTP diagrams,
-  plus runnable examples with tested output.
-  中英文文档新增生命周期、启动耗时和 HTTP 请求交互图，完整示例附有经测试验证的运行结果。
+- The redesigned [guides](https://cacaocanary.github.io/Canary-Framework/) trace resource lifetimes
+  and request IDs across service calls. Run the worker and gateway examples without a network.
+  [中英文文档](https://cacaocanary.github.io/Canary-Framework/zh/)更新首页与阅读界面，新增请求标识交互图和可离线运行的后台任务、网关示例。
 
 ### Removed
 

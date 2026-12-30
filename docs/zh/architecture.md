@@ -75,7 +75,7 @@ lab: architecture
 | 条件 | 可观察结果 | 回归测试 |
 | --- | --- | --- |
 | 父预算 5 秒，子预算 30 秒 | 两者截止时间相同。无预算的执行不读取时钟，准入只检查入口单元。 | `tests/core/test_budget.py`、`test_context.py` |
-| 两个请求共用一个池，另一个源收到重定向 | 两个请求的绑定独立。启用传播时拒绝跨源发送。网络各阶段超时只会收紧。 | `tests/web/test_client.py`、`test_downstream.py` |
+| 两个请求共用一个池，另一个源收到重定向 | 两个请求的绑定独立。启用传播时拒绝跨源发送。网络各阶段超时只会收紧。 | `tests/cloud/test_client.py`、`tests/test_downstream.py` |
 | 上传只发一半，收到首块响应后断开 | 未读和读过一块两条路径都关闭响应流，资源收到 `ClientDisconnect`。显式保留的输入超时走 `TimeoutError`。 | `tests/web/asgi/server/test_protocol.py`、`app/test_http.py` |
 | 接口和嵌套提供者校验同一个参数 | 实际生效的上下限都进入文档。不同取值方式在导出时给出声明位置。 | `tests/web/asgi/app/test_openapi.py` |
 | 自定义阶段随依赖嵌入 | 根选择最深的兼容目标。冲突在首个钩子前报错。 | `tests/core/test_plan.py` |
@@ -88,7 +88,7 @@ lab: architecture
 | 归还中途取消 | 在原任务退出一次，外层看见取消。可独立归还的操作见[完整示例](context.md)。 | `tests/core/test_context.py`、`tests/test_docs.py` |
 | 返回的管理器已显式进入，或检查线程超时 | 管理器只退出一次。线程结束前保持借用。 | `tests/web/asgi/app/test_injection.py`、`test_observability.py` |
 | 中间件短路、文档读取计划 | 过期的下一步无法执行。公开字段无法改写分发。 | `tests/web/asgi/app/test_middleware.py`、`test_endpoints.py` |
-| 增加协议或依赖 | 核心保持零第三方依赖。HTTPX 留在 `web.client`，其他 Web 包可单独安装。 | `tests/test_layering.py` |
+| 增加协议或依赖 | 核心保持零第三方依赖。HTTPX 只由 `cloud.client.http` 引入，Web 与 Cloud 可独立安装。 | `tests/test_layering.py` |
 
 新增需求先写一个可重现的场景和失败结果。如果现有声明、阶段和上下文已经能表达它，
 优先组合现有能力。涉及身份、传播范围、资源归属或退出顺序的变化，需同步修改这张表、
@@ -136,17 +136,22 @@ lab: architecture
 
 ## 扩展包
 
-`test`、`config`、`web` 与 `core` 平级：
+`test`、`config`、`web` 和 `cloud` 与 `core` 平级。
 
 | 包 | 内容 | 建在谁之上 | 第三方依赖 |
 |---|---|---|---|
 | `test/` | `running` 与 `unit` | `core` | 无 |
 | `config/` | `Settings` | `core` | pydantic-settings |
-| `web/` | 共享请求 ID 与预算头约定 | `core` | 无 |
-| `web/client.py` | [HTTP 客户端](extensions/client.md)与出站传播 | `core`、`web` | httpx |
+| `cloud/client/` | [HTTP 客户端](extensions/client.md)与出站传播 | `core` | httpx |
+| `web/` | 读取请求标识与入站预算头约定 | `core` | 无 |
 | `web/asgi/` | 协议层的 `Application`、`connection_context` 和 `dispatch` | `core` | 无 |
 | `web/asgi/app/` | 应用单元、接口表与请求处理 | `core`、`web`、`web.asgi` | pydantic、python-multipart |
 | `web/asgi/server/` | 服务器单元：`Server` | `core`、`web.asgi` | uvicorn, h11, wsproto |
+
+Web 和 Cloud 只通过核心的 `Context`、`REQUEST_ID` 和剩余预算共享执行信息。
+`Monitor` 在入站时绑定标识，`Client` 在出站时按需读取。后台任务可以自行绑定同一个键。
+请求头的编码和解析分别由发送方和接收方负责，跨服务测试校验两端的协议约定。
+`dep(Client)` 管理本地连接池的生命周期，远程服务有自己的根。
 
 `web/asgi` 按协议的两侧分成两个子包。`app` 是应用一侧：应用单元自己就是一个 ASGI 应用，可以
 交给任何 ASGI 服务器。`server` 是服务器一侧：它服务任何 ASGI 应用。两者互不依赖，只共用父包

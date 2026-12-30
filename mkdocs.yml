@@ -1,6 +1,6 @@
 site_name: Canary Framework
 site_url: https://cacaocanary.github.io/Canary-Framework/
-site_description: Dependency injection and lifecycle for plain Python classes, with zero dependencies
+site_description: Python dependency injection and resource lifecycles with a zero-dependency core, ASGI applications and outbound HTTP clients.
 site_author: 张文博 (Canary)
 copyright: Copyright &copy; 2026 张文博 (Canary)
 
@@ -15,22 +15,19 @@ theme:
   logo: assets/canary.svg
   favicon: assets/canary.svg
   palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
-      primary: indigo
-      accent: indigo
-      toggle:
-        icon: material/brightness-7
-        name: Switch to dark mode
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
+    - scheme: slate
       primary: indigo
       accent: indigo
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
   features:
-    - navigation.sections
     - navigation.path
     - navigation.top
     - navigation.tracking
@@ -65,7 +62,7 @@ plugins:
         - locale: zh
           name: 中文
           build: true
-          site_description: 面向普通 Python 类的依赖注入与生命周期框架，零依赖
+          site_description: Python 依赖注入与资源生命周期管理。核心零第三方依赖，可按需扩展 ASGI 应用和出站 HTTP 客户端。
           nav_translations:
             Home: 首页
             Why Canary: 为什么选 Canary
@@ -84,6 +81,7 @@ plugins:
             Patterns: 常见用法
             Extensions: 扩展
             Web: Web 开发
+            Cloud: Cloud 服务调用
             Testing: 测试
             Configuration: 配置
             Web Application: Web 应用
@@ -147,6 +145,7 @@ nav:
       - OpenAPI: extensions/openapi.md
       - Observability: extensions/observability.md
       - Web Server: extensions/server.md
+  - Cloud:
       - HTTP Client: extensions/client.md
   - Reference:
       - API Reference: api-reference.md

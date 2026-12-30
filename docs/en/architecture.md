@@ -81,7 +81,7 @@ closes earlier. Let the task own its file or choose stages that cover its entire
 | Situation | Observable result | Regression tests |
 | --- | --- | --- |
 | Parent budget of 5 seconds, child budget of 30 | Equal deadlines. Unbounded contexts skip clock reads. Admission checks only the entry unit. | `tests/core/test_budget.py` and `test_context.py` |
-| Two requests share a pool and a redirect targets another origin | Bindings stay isolated. Forwarding rejects the cross-origin send. Network timeouts can only shrink. | `tests/web/test_client.py` and `test_downstream.py` |
+| Two requests share a pool and a redirect targets another origin | Bindings stay isolated. Forwarding rejects the cross-origin send. Network timeouts can only shrink. | `tests/cloud/test_client.py` and `tests/test_downstream.py` |
 | Client disconnects halfway through an upload after the first response chunk | Both unread and partially read uploads close the response and release resources with `ClientDisconnect`. An expired explicit borrow raises `TimeoutError`. | `tests/web/asgi/server/test_protocol.py` and `app/test_http.py` |
 | An endpoint and a nested provider validate one field | Both bounds appear in the document. Incompatible interpretations identify both declarations at export. | `tests/web/asgi/app/test_openapi.py` |
 | A dependency requires a custom stage | The deepest compatible target wins. Conflicts fail before any hook runs. | `tests/core/test_plan.py` |
@@ -94,7 +94,7 @@ closes earlier. Let the task own its file or choose stages that cover its entire
 | Cancellation interrupts release | Exit once in the original task. Outer managers see cancellation. See the [independent return example](context.md). | `tests/core/test_context.py` and `tests/test_docs.py` |
 | Returning an entered manager or timing out a probe thread | Exit the manager once. Keep the borrow until the thread finishes. | `tests/web/asgi/app/test_injection.py` and `test_observability.py` |
 | Short-circuiting middleware or reading the endpoint plan | Expired continuations cannot run. Public fields cannot rewrite dispatch. | `tests/web/asgi/app/test_middleware.py` and `test_endpoints.py` |
-| A protocol or dependency is added | The core still imports only the standard library. HTTPX stays in `web.client` and the other web extras install independently. | `tests/test_layering.py` |
+| A protocol or dependency is added | The core still imports only the standard library. Only `cloud.client.http` imports HTTPX. Web and Cloud install independently. | `tests/test_layering.py` |
 
 Start with a reproducible scenario and its failure outcome. Prefer composition when existing
 declarations, phases and contexts express the requirement. When changing identity, propagation,
@@ -145,17 +145,23 @@ that block the same event loop cannot overlap their waits. Read about
 
 ## Extensions
 
-`test`, `config` and `web` sit beside `core`:
+`test`, `config`, `web` and `cloud` sit beside `core`.
 
 | Package | Contents | Builds on | Third-party dependencies |
 |---|---|---|---|
 | `test/` | `running` and `unit` | `core` | none |
 | `config/` | `Settings` | `core` | pydantic-settings |
-| `web/` | Shared request ID and budget header conventions | `core` | none |
-| `web/client.py` | [HTTP client](extensions/client.md) and outbound propagation | `core`, `web` | httpx |
+| `cloud/client/` | [HTTP client](extensions/client.md) and outbound propagation | `core` | httpx |
+| `web/` | Request ID lookup and inbound budget header conventions | `core` | none |
 | `web/asgi/` | `Application`, `connection_context` and `dispatch` | `core` | none |
 | `web/asgi/app/` | Application units, endpoint table and request handling | `core`, `web`, `web.asgi` | pydantic, python-multipart for multipart uploads |
 | `web/asgi/server/` | The server unit: `Server` | `core`, `web.asgi` | uvicorn, h11, wsproto |
+
+Web and Cloud share the core `Context`, its `REQUEST_ID` binding and the remaining budget.
+`Monitor` binds the ID on ingress. `Client` reads it when forwarding is enabled. A worker can
+bind the same key itself. Each side handles its own HTTP encoding or decoding, with integration
+tests checking agreement. A `dep(Client)` manages the local connection pool. The remote service
+has its own root.
 
 `web/asgi` is split along the two sides of the protocol. `app` is the application side: an
 application unit is itself an ASGI application and can be handed to any ASGI server. `server`

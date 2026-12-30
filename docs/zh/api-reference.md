@@ -7,7 +7,7 @@
 ```python
 from canary_framework import (
     Canary, dep,                                  # 声明
-    Context, Key,                                 # 单次执行
+    Context, Key, REQUEST_ID,                     # 单次执行
     Running, Entry, entry_of,                     # 持续工作
     init, start, stop, Phase,                     # 阶段
     Scope, scope_of, deps_of,                     # 引擎
@@ -26,6 +26,7 @@ from canary_framework import (
 | `ctx.deadline` | 只读的事件循环截止时间。预算以秒计，到期不会自动取消。 |
 | `ctx.remaining()` / `ctx.expired()` | 剩余秒数最低为零。无上限时截止时间和余量都是 `None`，到期检查返回 `False`。 |
 | `key = Key[T]()` | 按对象身份区分的类型化键。 |
+| `REQUEST_ID` | 关联同一次执行的共享 `Key[str]`。宿主可主动绑定，内核不会生成或发送标识。 |
 | `ctx.bind(key, value)` / `ctx.get(key)` | 本层写入，沿父链就近读取。缺失时返回 `None`。 |
 | `await ctx.enter(manager)` | 借用同步或异步上下文管理器的值。退出时同任务逆序释放。 |
 

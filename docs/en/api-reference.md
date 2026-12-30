@@ -8,7 +8,7 @@ The extensions document their own API: [Testing](extensions/test.md),
 ```python
 from canary_framework import (
     Canary, dep,                                  # declaration
-    Context, Key,                                 # one execution
+    Context, Key, REQUEST_ID,                     # one execution
     Running, Entry, entry_of,                     # ongoing work
     init, start, stop, Phase,                     # phases
     Scope, scope_of, deps_of,                     # engine
@@ -27,6 +27,7 @@ from canary_framework import (
 | `ctx.deadline` | Read-only event loop deadline. The budget is in seconds. Expiry does not cancel the task. |
 | `ctx.remaining()` / `ctx.expired()` | Seconds left, clamped to zero. Unbounded executions return `None` for deadline and remaining time and `False` for expiry. |
 | `key = Key[T]()` | Typed key compared by identity. |
+| `REQUEST_ID` | Shared `Key[str]` for correlation. The host can bind it. The core never generates or transmits an ID. |
 | `ctx.bind(key, value)` / `ctx.get(key)` | Write locally and read the nearest binding along the parent chain. A miss returns `None`. |
 | `await ctx.enter(manager)` | Borrow from a sync or async context manager. Release in reverse order in the same task. |
 

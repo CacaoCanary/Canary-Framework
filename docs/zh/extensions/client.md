@@ -1,15 +1,47 @@
+---
+lab: client
+---
+
 # HTTP 客户端
 
-订单服务每次查询用户时，都需要连接同一个下游。连接池可以共享，租户信息、请求标识和剩余时间
-只属于这一次查询。把服务写成 `Client` 的子类，用 `dep()` 引入它，就能沿用单元的启停顺序与测试替换。
+两次查询共用一个连接池，第二次会带上第一次的请求标识吗？
 
-安装 `pip install "canary-framework[web]"`。只需要出站 HTTP 的进程也可以单独安装
-`canary-framework` 和 `httpx>=0.28`。客户端可以独立于 ASGI 工作。
+订单服务通过 `dep()` 共享一个 `Client` 单元。它持有原生的 `httpx.AsyncClient`，随服务一起启停。每次查询都有自己的 [`Context`](../context.md)。下面只有第一次查询绑定了请求标识。
 
-## 跟踪一次下游调用
+<!-- canary-calls -->
 
-这个例子用 HTTPX 的内存传输模拟用户服务。它会返回收到的请求标识和时间预算。
-两次查询使用同一个连接池，第二次进入独立的执行，观察它收到的标识。
+## 选择安装项 {#install}
+
+只发请求的后台任务用 `[cloud]`。网关还要接收请求，加上 ASGI 应用即可。需要 Canary 同时监听端口时，再选择带服务器的组合。
+
+=== "后台任务"
+
+    ```bash
+    pip install "canary-framework[cloud]"
+    ```
+
+=== "ASGI 网关"
+
+    ```bash
+    pip install "canary-framework[app,cloud]"
+    ```
+
+=== "含服务器"
+
+    ```bash
+    pip install "canary-framework[web,cloud]"
+    ```
+
+Cloud 只依赖核心和 HTTPX，可以单独使用。下面的[网关示例](#gateway)只需要 `[app,cloud]`。
+Cloud 与 Web 的接口都遵循[扩展兼容性约定](../versioning.md#extensions)。
+
+??? info "从 2.0 源码运行示例"
+    在仓库根目录执行 `pip install ".[cloud]"`。要同时运行网关示例，执行 `pip install ".[app,cloud]"`。
+
+## 跟踪两次查询 {#calls}
+
+保存为 `users.py`。用 HTTPX 的 `MockTransport` 模拟下游，无需联网。`peer` 打印收到的路径、
+请求标识和预算是否在 5 秒内。两次查询各自进入一个 `Context`，只有第一次绑定了 `REQUEST_ID`。
 
 <!-- verify -->
 ```python title="users.py"
@@ -17,13 +49,12 @@ import asyncio
 
 import httpx
 
-from canary_framework import Canary, Context, dep
-from canary_framework.web import BUDGET_HEADER, REQUEST_ID
-from canary_framework.web.client import Client
+from canary_framework import REQUEST_ID, Canary, Context, dep
+from canary_framework.cloud.client import Client
 
 
 async def peer(request: httpx.Request) -> httpx.Response:
-    left = int(request.headers[BUDGET_HEADER])
+    left = int(request.headers["X-Canary-Budget-Ms"])
     print(request.url.path, request.headers.get("X-Request-ID"), 0 < left <= 5000)
     return httpx.Response(200, json={"name": "Ada"})
 
@@ -50,14 +81,14 @@ class Orders(Canary):
 
 async def main():
     async with Orders() as orders:
-        pool = orders.users.http
+        client = orders.users.http
         async with Context(orders, budget=5) as job:
             job.bind(REQUEST_ID, "order-42")
             print(await orders.users.name(7))
         async with Context(orders, budget=5):
             print(await orders.users.name(8))
-        print("same pool", pool is orders.users.http)
-    print("closed", pool.is_closed)
+        print("same client", client is orders.users.http)
+    print("closed", client.is_closed)
 
 
 asyncio.run(main())
@@ -68,9 +99,12 @@ asyncio.run(main())
 Ada
 /users/8 None True
 Ada
-same pool True
+same client True
 closed True
 ```
+
+第二次输出 `None`，因为前一个上下文的绑定已经结束。`same client True` 说明两个调用借用同一个客户端，
+`closed True` 说明根单元退出后它已关闭。内存传输没有建立 TCP 连接，不能据此判断实际复用了哪条连接。
 
 连接真实服务时，移除示例里的 `build()` 覆盖，换成真实的 `base_url` 即可。业务方法决定
 怎样解释状态码和响应体。框架保留 HTTPX 的原生返回值与异常，不自动重试。
@@ -103,6 +137,79 @@ closed True
 截断到 15 位可表示的最大毫秒数。接收端取上游与本地限制中更短的一个。网络传输有耗时，
 调用方仍要自行约束整体等待时间。
 
+## 网关会转发哪些请求头？ {#gateway}
+
+安装 `pip install "canary-framework[app,cloud]"`，保存为 `gateway.py`。
+`ASGITransport` 把请求交给网关，`MockTransport` 让你看到用户服务收到的请求。两端都不需要监听端口。
+
+<!-- verify -->
+```python title="gateway.py"
+import asyncio
+
+import httpx
+
+from canary_framework import dep, init
+from canary_framework.cloud.client import Client
+from canary_framework.web.asgi.app import App, Monitor, get
+
+
+async def peer(request: httpx.Request) -> httpx.Response:
+    print("id", request.headers.get("X-Request-ID"))
+    print("budget", "X-Canary-Budget-Ms" in request.headers)
+    print("auth", "Authorization" in request.headers)
+    return httpx.Response(200, json={"name": "Ada"})
+
+
+class Users(Client):
+    base_url = "https://users.example"
+    forward_request_id = True
+
+    def build(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.base_url, transport=httpx.MockTransport(peer)
+        )
+
+
+class Gateway(App):
+    monitor = dep(Monitor)
+    users = dep(Users)
+    budget = 5.0
+
+    @init
+    def instrument(self):
+        self.app = self.monitor.wrap(self.app)
+
+    @get("/profile")
+    async def profile(self) -> dict[str, str]:
+        response = await self.users.http.get("/me")
+        response.raise_for_status()
+        return response.json()
+
+
+async def main():
+    async with Gateway() as app, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as browser:
+        headers = {"X-Request-ID": "order-42", "Authorization": "Bearer demo"}
+        response = await browser.get("/profile", headers=headers)
+        response.raise_for_status()
+        print(response.json()["name"])
+
+
+asyncio.run(main())
+```
+
+```text title="python gateway.py"
+id order-42
+budget False
+auth False
+Ada
+```
+
+[Monitor](observability.md) 将入站标识绑定到 `REQUEST_ID`，`Users` 显式开启了标识传播。
+网关的 5 秒预算仍会限制本地网络操作，但下游没有收到预算头，也没有收到用户凭据。
+试着给 `Users` 加上 `forward_budget = True`，再运行一次。只有 `budget` 会变为 `True`。
+
 ## 网络超时与执行预算
 
 无论是否发送预算头，Client 都会在发送前读取当前[执行预算](../context.md)。
@@ -116,6 +223,15 @@ closed True
 `call` 已经结束。用 `request.enter()` 把下游响应交给更长的 `request` 执行。
 
 ```python
+from canary_framework import dep
+from canary_framework.cloud.client import Client
+from canary_framework.web.asgi.app import App, Request, Response, get
+
+
+class FileClient(Client):
+    base_url = "https://files.example"
+
+
 class Download(App):
     files = dep(FileClient)
 

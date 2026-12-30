@@ -9,6 +9,16 @@ drive child units or invoke stages manually.
     warnings or a compatibility switch. Exercise startup, failure and shutdown in isolation before
     upgrading. The [version policy](versioning.md) applies to future releases.
 
+## Following one order through the lifecycle
+
+When the order service starts, its [Cloud client](extensions/client.md) opens a pool.
+Each lookup gets an [execution context](context.md) with its own request ID and budget.
+Shutdown closes admission, waits for active executions to return their resources, then closes the pool.
+
+If the service also listens on a port, startup confirms that the listener is ready.
+Await [`entry_of(server).wait()`](lifecycle.md#entry) to observe when it exits. The host can
+handle startup failure and a later interruption separately.
+
 ## Migration checklist
 
 | In 1.x | In 2.0 |
@@ -124,5 +134,16 @@ inside the operation because `leave` runs on normal shutdown too.
 [OpenAPI](extensions/openapi.md) reflects merged parameter constraints. Check upload stream lifetimes,
 mutable defaults and JSON Content-Type headers when upgrading.
 
-The core still has zero third-party dependencies. The nine [installation options](quickstart.md) remain.
+### Moving outbound calls from the 2.0 development build
+
+If you used `canary_framework.web.client`, update the imports.
+
+```python
+from canary_framework import REQUEST_ID
+from canary_framework.cloud.client import Client
+```
+
+Install `[cloud]` for a worker or `[web,cloud]` for a gateway. `[web]` includes the app and server.
+Existing `dep` declarations, `.http` access and forwarding settings are unchanged.
+The core remains dependency-free. There are now ten [installation options](quickstart.md).
 See [the 1.4 notes](whats-new-1.4.md) for the previous release.

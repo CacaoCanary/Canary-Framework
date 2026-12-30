@@ -7,6 +7,12 @@
     本次从 1.x 直接升级到 2.0，没有提前一个次版本发出弃用警告，也没有兼容开关。
     升级前请在独立环境验证启动、失败和停机路径。其他版本遵循[版本策略](versioning.md)。
 
+## 从一笔订单看资源何时释放
+
+订单服务启动时，[Cloud 客户端](extensions/client.md)创建连接池。每笔订单进入独立的[执行上下文](context.md)，只在本次查询中借用连接，携带自己的请求标识和剩余时间。停机时，根单元先停止接受新工作，等在途执行归还资源，最后关闭连接池。
+
+如果服务还在监听端口，启动成功只说明监听已经就绪。要知道监听任务后来有没有退出，可以等待 [`entry_of(server).wait()`](lifecycle.md#entry)。这样，宿主能分别处理启动失败和运行中断。
+
 ## 迁移清单
 
 | 1.x 用法 | 2.0 替代方式 |
@@ -116,4 +122,15 @@ close
 与 [Web 流式响应](extensions/http.md) 都使用同一套资源归属规则。
 [OpenAPI](extensions/openapi.md) 读取合并后的参数约束。升级后检查上传流的使用范围、可变默认值与 JSON Content-Type。
 
-核心仍然零第三方依赖。[安装选项](quickstart.md)保持九项。上一版见 [1.4 新特性](whats-new-1.4.md)。
+### 从 2.0 开发版迁移出站调用
+
+已使用 `canary_framework.web.client` 的项目，请将导入改为下面的写法。
+
+```python
+from canary_framework import REQUEST_ID
+from canary_framework.cloud.client import Client
+```
+
+后台任务安装 `[cloud]`，网关安装 `[web,cloud]`。`[web]` 只包含应用和服务器。
+保留原来的 `dep` 声明、`.http` 访问方式和传播开关。默认安装仍然零第三方依赖。
+[安装选项](quickstart.md)共十项。上一版见 [1.4 新特性](whats-new-1.4.md)。

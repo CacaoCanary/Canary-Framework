@@ -147,7 +147,8 @@ asyncio.run(main())
 
 ## 请求标识和完成事件
 
-`canary_framework.web` 和 `canary_framework.web.asgi.app` 导出同一个 `request_id()`。
+`canary_framework.web` 和 `canary_framework.web.asgi.app` 导出同一个 `request_id()`，
+读取核心 `REQUEST_ID` 的当前绑定。
 [HTTP 客户端](client.md)可以按目标服务选择是否转发这个标识。
 
 HTTP 请求与 WebSocket 连接都可以通过 `request_id()` 和 `scope["canary.request_id"]`
