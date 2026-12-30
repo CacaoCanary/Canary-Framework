@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 import pytest
 
 from canary_framework import DeclarationError, dep
@@ -94,3 +97,65 @@ async def test_a_router_depended_on_twice_appears_under_both_prefixes() -> None:
             "/right/shared/ping",
         ]
     assert Inherits.__canary_web_prefix__ == "/shared"
+
+
+def test_deep_template_matching_is_iterative() -> None:
+    async def read(item: str) -> None: ...
+
+    table = Table()
+    base = "/level" * 2048
+    table.add(base + "/{item}", Route("GET", ""), read)
+    found = table.find(base + "/42")
+    assert found is not None and found[1] == ("42",)
+    assert table.find(base + "/") is None
+
+
+def test_backtracking_discards_captures_from_abandoned_branches() -> None:
+    async def read(a: str, b: str) -> None: ...
+
+    table = Table()
+    for path in ("/{a}/fixed/{b}/x", "/{a}/{b}/hit/y", "/{a}/{b}/hit/end"):
+        table.add(path, Route("GET", ""), read)
+    found = table.find("/first/fixed/hit/end")
+    assert found is not None and found[1] == ("first", "fixed")
+    assert table.find("/first/fixed/hit/unknown") is None
+
+
+async def test_shared_empty_router_subgraphs_are_scanned_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from canary_framework.web.asgi.app import router
+
+    scans = 0
+    original = marked
+
+    def count(owner: object, attr: str) -> list[tuple[Callable[..., Any], tuple[Any, ...]]]:
+        nonlocal scans
+        if attr == ROUTES:
+            scans += 1
+        return original(owner, attr)
+
+    monkeypatch.setattr(router, "marked", count)
+    left = type("Left", (Router,), {})
+    right = type("Right", (Router,), {})
+    for _ in range(12):
+        left, right = (
+            type(name, (Router,), {"left": dep(left), "right": dep(right)})
+            for name in ("Left", "Right")
+        )
+    root = type("Root", (App,), {"a": dep(left), "b": dep(right)})
+    await root().init()
+    assert scans == 27
+
+
+async def test_deep_router_mount_retains_the_full_prefix() -> None:
+    class Leaf(Router):
+        @get("/read")
+        async def read(self) -> None: ...
+
+    router: type[Router] = Leaf
+    for _ in range(1100):
+        router = type("Parent", (Router,), {"child": dep(router)}, prefix="/x")
+    root = type("Root", (App,), {"child": dep(router)})()
+    await root.init()
+    assert [endpoint.path for endpoint in root.endpoints] == ["/x" * 1100 + "/read"]

@@ -262,7 +262,7 @@ class _Plan:
 
     def __init__(self, socket: bool, path_names: tuple[str, ...], owner: object) -> None:
         self.socket = socket
-        self.path_names = path_names
+        self.path_names = frozenset(path_names)
         self.owner = owner
         self.bound: set[str] = set()
         self._body: str | None = None

@@ -496,3 +496,25 @@ async def test_incompatible_wire_interpretations_fail_only_at_export() -> None:
     async with Different() as app:
         with pytest.raises(DeclarationError, match=r"query.*limit.*search.items.*bounded.upper"):
             openapi(app.endpoints, "Test")
+
+
+async def test_generated_operation_ids_skip_reserved_suffixes_and_continue_in_order() -> None:
+    class Api(App):
+        @get("/reserved")
+        @operation(operation_id="read_2")
+        async def reserved(self) -> None: ...
+
+        @get("/third")
+        @get("/second")
+        @get("/first")
+        async def read(self) -> None: ...
+
+    Api.read.__qualname__ = "read"
+    async with Api() as app:
+        paths = openapi(app.endpoints, "Docs")["paths"]
+    assert [item["get"]["operationId"] for item in paths.values()] == [
+        "read_2",
+        "read",
+        "read_3",
+        "read_4",
+    ]

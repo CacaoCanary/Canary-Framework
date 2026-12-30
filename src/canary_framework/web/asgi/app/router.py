@@ -61,20 +61,49 @@ def mounts(
     unit: Canary, prefix: str, inherited: Chain
 ) -> Iterator[tuple[str, Route, Callable[..., Any], Chain]]:
     """Bind a separate interception chain for each path through the router graph."""
-    for bound, _ in marked(unit, USES):
-        if not isinstance(bound, type) and not getattr(bound, ROUTES, ()):
-            raise DeclarationError(f"{bound.__qualname__}: @use() requires a route")
-    for bound, routes in marked(unit, ROUTES):
-        chain = inherited + layers_of(unit, bound)
-        for route in routes:
-            yield prefix + route.path or "/", route, bound, chain
     instances = scope_of(unit).instances
-    for cls in deps_of(type(unit)):
-        child = instances[cls]
-        if isinstance(child, Router):
-            yield from mounts(
-                child, prefix + type(child).__canary_web_prefix__, inherited + layers_of(child)
-            )
+    empty: set[int] = set()
+
+    def children(parent: Canary) -> Iterator[Router]:
+        for key in deps_of(type(parent)):
+            child = instances[key]
+            if isinstance(child, Router) and id(child) not in empty:
+                yield child
+
+    # 只在输出接口时拼接路径和拦截链。共享的非空路由需保留每一条挂载路径。
+    parts = [prefix]
+    layers = list(inherited)
+    emitted = 0
+    stack: list[tuple[Canary, Iterator[Router], int, int]] = []
+    current = unit
+    while True:
+        stack.append((current, children(current), len(layers), emitted))
+        if current is not unit:
+            layers.extend(layers_of(current))
+        for bound, _ in marked(current, USES):
+            if not isinstance(bound, type) and not getattr(bound, ROUTES, ()):
+                raise DeclarationError(f"{bound.__qualname__}: @use() requires a route")
+        for bound, routes in marked(current, ROUTES):
+            base = "".join(parts)
+            chain = (*layers, *layers_of(current, bound))
+            for route in routes:
+                emitted += 1
+                yield base + route.path or "/", route, bound, chain
+
+        # 退回最近一个仍有子路由的祖先。整棵子图无输出才可以跳过后续挂载。
+        while stack:
+            parent, pending, offset, before = stack[-1]
+            if (child := next(pending, None)) is not None:
+                parts.append(type(child).__canary_web_prefix__)
+                current = child
+                break
+            if before == emitted:
+                empty.add(id(parent))
+            stack.pop()
+            parts.pop()
+            del layers[offset:]
+        else:
+            return
 
 
 def parse(path: str) -> tuple[tuple[str | None, ...], tuple[str, ...]]:
@@ -85,13 +114,13 @@ def parse(path: str) -> tuple[tuple[str | None, ...], tuple[str, ...]]:
     :raises DeclarationError: 花括号没有占满一段、参数名不是标识符或重复。
     """
     segments: list[str | None] = []
-    names: list[str] = []
+    names: dict[str, None] = {}
     for segment in path.split("/")[1:]:
         if segment.startswith("{") and segment.endswith("}"):
             name = segment[1:-1]
             if not name.isidentifier() or name in names:
                 raise DeclarationError(f"{path}: {segment} is not a usable path parameter")
-            names.append(name)
+            names[name] = None
             segments.append(None)
         elif "{" in segment or "}" in segment:
             raise DeclarationError(f"{path}: a path parameter takes a whole segment: {segment!r}")
@@ -115,7 +144,7 @@ class Table:
     """Every endpoint of an application, looked up by path.
 
     一个应用的全部接口，按路径查找。不含参数的路径是一次字典查找；含参数的模板放在一棵按段
-    组织的前缀树上，查找只与路径的段数有关，与接口的总数无关。每一段先试静态段、再试参数段，
+    组织的前缀树上，查找成本取决于访问的候选节点数。先试静态段、再试参数段，
     所以静态段靠左的模板优先——``/books/new`` 先于 ``/books/{book_id}``，``/a/b/{y}`` 先于
     ``/a/{x}/c``。尾斜杠严格区分。
 
@@ -143,7 +172,10 @@ class Table:
                 if segment is None:
                     node.param = node = node.param or _Node()
                 else:
-                    node = node.literals.setdefault(segment, _Node())
+                    child = node.literals.get(segment)
+                    if child is None:
+                        child = node.literals[segment] = _Node()
+                    node = child
             if node.methods is None:
                 node.methods = {}
             methods = node.methods
@@ -169,21 +201,35 @@ class Table:
         methods = self._static.get(path)
         if methods is not None:
             return methods, ()
-        return _walk(self._dynamic, path.split("/")[1:], 0, ())
+        return _walk(self._dynamic, path.split("/")[1:])
 
 
-def _walk(
-    node: _Node, parts: list[str], index: int, values: tuple[str, ...]
-) -> tuple[_Methods, tuple[str, ...]] | None:
-    if index == len(parts):
-        return None if node.methods is None else (node.methods, values)
-    part = parts[index]
-    child = node.literals.get(part)
-    if child is not None:
-        found = _walk(child, parts, index + 1, values)
-        if found is not None:
-            return found
-    # 空段不是参数值：``/a//c`` 不匹配 ``/a/{x}/c``。
-    if node.param is not None and part:
-        return _walk(node.param, parts, index + 1, (*values, part))
-    return None
+def _walk(node: _Node, parts: list[str]) -> tuple[_Methods, tuple[str, ...]] | None:
+    """先走静态段。只有两条边都能匹配时才记录回退点，命中后一次构造参数元组。"""
+    pending: list[tuple[_Node, int, int]] = []
+    values: list[str] = []
+    index = 0
+    while True:
+        if index == len(parts):
+            if node.methods is not None:
+                return node.methods, tuple(values)
+        else:
+            part = parts[index]
+            child = node.literals.get(part)
+            if child is not None:
+                if part and node.param is not None:
+                    pending.append((node.param, index, len(values)))
+                node = child
+                index += 1
+                continue
+            if part and node.param is not None:
+                values.append(part)
+                node = node.param
+                index += 1
+                continue
+        if not pending:
+            return None
+        node, index, count = pending.pop()
+        del values[count:]
+        values.append(parts[index])
+        index += 1

@@ -312,7 +312,7 @@ def openapi(
     schemas = _Schemas()
     paths: _JSON = {}
     templates: dict[str, str] = {}
-    ids: set[str] = set()
+    ids: dict[str, int] = {}  # 已分配的名字及用它生成的最大后缀
     for endpoint in endpoints:
         meta: _Operation = getattr(endpoint.call, _MARK, _Operation())
         if endpoint.method == WEBSOCKET or not meta.include_in_schema:
@@ -330,11 +330,14 @@ def openapi(
         operation_id = meta.operation_id or endpoint.name
         if meta.operation_id and operation_id in ids:
             raise DeclarationError(f"OpenAPI: duplicate operationId {operation_id!r}")
-        suffix = 1
-        while operation_id in ids:
-            suffix += 1
-            operation_id = f"{endpoint.name}_{suffix}"
-        ids.add(operation_id)
+        if operation_id in ids:
+            # 同名接口从上次分配的位置继续，并跳过已被显式名称占用的后缀。
+            suffix = ids[endpoint.name]
+            while operation_id in ids:
+                suffix += 1
+                operation_id = f"{endpoint.name}_{suffix}"
+            ids[endpoint.name] = suffix
+        ids[operation_id] = 1
         for requirement in meta.security or ():
             for name in requirement:
                 if name not in schemes:

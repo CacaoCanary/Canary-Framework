@@ -107,3 +107,19 @@ def test_bad_prefixes_are_rejected_when_dispatch_is_built() -> None:
         dispatch({"api": says("api")})
     with pytest.raises(ValueError, match="'/api' is given twice"):
         dispatch({"/api": says("a"), "/api/": says("b")})
+
+
+async def test_dispatch_falls_back_to_the_last_complete_mount() -> None:
+    app = dispatch({"/api": says("api"), "/api/v1/data": says("data"), "/api//v2": says("v2")})
+    for path in ("/api/v1", "/api/v1/datasets", "/api/v2"):
+        assert (await _body(app, path))[1].startswith("api ")
+    assert (await _body(app, "/api//v2/hello"))[1].startswith("v2 ")
+    assert (await _body(app, "/api/v1/data/hello"))[1].startswith("data ")
+    assert (await _body(app, "/apix"))[0] == 404
+
+
+async def test_a_single_nonroot_mount_is_independent_of_root_order() -> None:
+    for keys in (("/", "/admin"), ("/admin", "/")):
+        app = dispatch({key: says(key) for key in keys})
+        assert (await _body(app, "/admin/page"))[1].startswith("/admin ")
+        assert (await _body(app, "/administrator"))[1].startswith("/ ")
