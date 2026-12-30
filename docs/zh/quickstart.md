@@ -14,7 +14,7 @@ pip install canary-framework
 默认安装等同于 `[core]`，只用标准库。`running()` 和 `unit()` 等[测试辅助](extensions/test.md)也随核心提供。
 
 ??? info "怎么选其他安装项？"
-    从 2.0 源码运行示例时，在仓库根目录执行 `pip install .`。需要扩展时保留方括号，例如 `pip install ".[web,cloud]"`。
+    从源码运行示例时，在仓库根目录执行 `pip install .`。需要扩展时保留方括号，例如 `pip install ".[web,cloud]"`。
 
     | 安装项 | 适合的任务 |
     | --- | --- |

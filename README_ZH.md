@@ -185,6 +185,7 @@ async with Gateway():  # 依赖先启动，然后开始监听
   场景，以及与 dishka、dependency-injector、injector、FastAPI `Depends` 的实测对比
 - [文档站](https://cacaocanary.github.io/Canary-Framework/zh/)——
   [快速开始](https://cacaocanary.github.io/Canary-Framework/zh/quickstart/)、
+  [2.1 新特性](https://cacaocanary.github.io/Canary-Framework/zh/whats-new-2.1/)、
   [2.0 新特性与迁移](https://cacaocanary.github.io/Canary-Framework/zh/whats-new/)、
   [常见用法](https://cacaocanary.github.io/Canary-Framework/zh/patterns/)、
   [从 0.9.x 升级](https://cacaocanary.github.io/Canary-Framework/zh/upgrading-from-0.9/)

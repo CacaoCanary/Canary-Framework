@@ -39,7 +39,7 @@ Include the server if Canary should also listen on a port.
 Cloud depends only on the core and HTTPX. The [gateway example](#gateway) uses `[app,cloud]`.
 Cloud and Web are independent [provisional extensions](../versioning.md#extensions).
 
-??? info "Run the examples from a 2.0 checkout"
+??? info "Run the examples from a source checkout"
     From the repository root, run `pip install ".[cloud]"` for the worker or `pip install ".[app,cloud]"` for both examples.
 
 ## Follow two lookups {#calls}

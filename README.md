@@ -193,6 +193,7 @@ provisional and may change in a minor release.
   FastAPI `Depends`
 - [Documentation](https://cacaocanary.github.io/Canary-Framework/) —
   [quickstart](https://cacaocanary.github.io/Canary-Framework/quickstart/),
+  [What's new in 2.1](https://cacaocanary.github.io/Canary-Framework/whats-new-2.1/),
   [What's new in 2.0](https://cacaocanary.github.io/Canary-Framework/whats-new/),
   [patterns](https://cacaocanary.github.io/Canary-Framework/patterns/),
   [upgrading from 0.9.x](https://cacaocanary.github.io/Canary-Framework/upgrading-from-0.9/)

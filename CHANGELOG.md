@@ -4,6 +4,8 @@ This project follows Keep a Changelog and Semantic Versioning.
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-30
+
 ### Added / 新增
 
 - `CanaryLog` extends Python's `logging.LoggerAdapter`. Lifecycle, listener, access and
@@ -16,6 +18,14 @@ This project follows Keep a Changelog and Semantic Versioning.
   and scheduling. The ASGI application groups HTTP, injection, routing, metrics and OpenAPI
   in separate packages. Public imports are unchanged.
   日志和错误归入 `common`。核心按依赖图、执行上下文和调度拆分，ASGI 应用按职责分包，保留原公开导入。
+
+- Documentation templates now live in `docs/templates/` and community policies in `.github/`.
+  文档模板移至 `docs/templates/`，社区规范移至 `.github/`。
+
+### Removed / 移除
+
+- Removed the repository's benchmark scripts. Historical comparisons link to the archived scripts.
+  移除仓库中的基准测试脚本。历史对比结果保留了对应版本的脚本链接。
 
 ## [2.0.0] — 2026-12-30
 

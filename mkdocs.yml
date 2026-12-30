@@ -66,6 +66,7 @@ plugins:
           nav_translations:
             Home: 首页
             Why Canary: 为什么选 Canary
+            What's New in 2.1: 2.1 新特性
             What's New in 2.0: 2.0 新特性与迁移
             What's New in 1.4: 1.4 新特性
             What's New in 1.3: 1.3 新特性
@@ -128,7 +129,7 @@ nav:
   - Home: index.md
   - Quick Start: quickstart.md
   - Why Canary: why-canary.md
-  - What's New in 2.0: whats-new.md
+  - What's New in 2.1: whats-new-2.1.md
   - Guide:
       - Units: canary.md
       - Dependencies: dependency-injection.md
@@ -153,6 +154,7 @@ nav:
       - API Reference: api-reference.md
       - Architecture: architecture.md
       - Versioning & Compatibility: versioning.md
+      - What's New in 2.0: whats-new.md
       - What's New in 1.4: whats-new-1.4.md
       - What's New in 1.3: whats-new-1.3.md
       - What's New in 1.2: whats-new-1.2.md

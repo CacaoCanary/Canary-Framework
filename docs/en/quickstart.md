@@ -16,7 +16,7 @@ The default install is equivalent to `[core]`. It uses only the standard library
 the [testing helpers](extensions/test.md) `running()` and `unit()`.
 
 ??? info "Which extra should I install?"
-    To run the examples from a 2.0 checkout, run `pip install .` in the repository root. Keep the extras when installing locally, as in `pip install ".[web,cloud]"`.
+    To run the examples from a source checkout, run `pip install .` in the repository root. Keep the extras when installing locally, as in `pip install ".[web,cloud]"`.
 
     | Extra | Use it to |
     | --- | --- |
